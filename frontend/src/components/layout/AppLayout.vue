@@ -61,6 +61,7 @@ import {
   BugOutlined,
   KeyOutlined,
   CloudUploadOutlined,
+  VideoCameraOutlined,
   LogoutOutlined,
   LockOutlined,
   UserOutlined,
@@ -87,7 +88,10 @@ const isSuperAdmin = computed(() => auth.isSuperAdmin);
 const showRegisterPromoCode = true;
 const hideTopMenu = computed(() => route.meta.hideTopMenu === true);
 const isWorkbenchLayout = computed(() => route.meta.workbenchLayout === true);
-const isFluidContent = computed(() => route.path.startsWith("/admin/external-api-configs"));
+const isFluidContent = computed(() =>
+  route.path.startsWith("/admin/external-api-configs")
+  || route.path.startsWith("/admin/video-api-configs")
+);
 const isCanvasRoute = computed(() => route.path.startsWith("/canvas") || route.path.startsWith("/admin/user-canvases/"));
 const showDesktopSideNav = computed(() => !hideTopMenu.value || (isWorkbenchLayout.value && isCanvasRoute.value));
 const mobileDrawerOpen = ref(false);
@@ -100,6 +104,7 @@ const routeOrder = new Map<string, number>([
   ["/chat", 1.5],
   ["/canvas", 1.7],
   ["/generate", 2],
+  ["/video-generate", 2.5],
   ["/history", 3],
   ["/profile", 4],
   ["/api-keys", 5],
@@ -115,11 +120,13 @@ const routeOrder = new Map<string, number>([
   ["/admin/prompt-optimize", 14.5],
   ["/admin/users", 15],
   ["/admin/user-tasks", 16],
+  ["/admin/user-videos", 16.05],
   ["/admin/user-canvases", 16.1],
   ["/admin/example-canvases", 14.7],
   ["/admin/user-conversations", 16.2],
   ["/admin/overview", 16.5],
   ["/admin/dashboard", 17],
+  ["/admin/video-dashboard", 17.5],
   ["/admin/error-analytics", 18],
   ["/admin/general-settings", 19],
   ["/admin/activities", 19.2],
@@ -133,6 +140,7 @@ const routeOrder = new Map<string, number>([
   ["/admin/system-messages", 27],
   ["/admin/cos-config", 28],
   ["/admin/external-api-configs", 29],
+  ["/admin/video-api-configs", 29.2],
   ["/admin/generation-scene-categories", 29.5],
   ["/admin/chat-api-configs", 29.8],
 ]);
@@ -167,7 +175,7 @@ const showAiAssistantDock = computed(() => {
   if (!aiAssistantDockTabEnabled.value) return false;
   if (route.path.startsWith("/admin")) return false;
   const path = route.path;
-  return path.startsWith("/generate") || path.startsWith("/templates") || path.startsWith("/history");
+  return path.startsWith("/generate") || path.startsWith("/video-generate") || path.startsWith("/templates") || path.startsWith("/history");
 });
 
 type MoreFeatureMenuKey = "templates" | "history";
@@ -230,7 +238,38 @@ function handleGenerateEntryMenu({ key }: { key: string }) {
   }
 }
 
-const activeMoreFeatureKey = computed<MoreFeatureMenuKey | "">(() => {
+type VideoEntryMode = "textGenerate" | "imageToVideo" | "firstLastFrame";
+type VideoEntryMenuKey = "video-textGenerate" | "video-imageToVideo" | "video-firstLastFrame";
+const videoEntryMenuItems: Array<{ key: VideoEntryMenuKey; mode: VideoEntryMode; label: string; icon: Component }> = [
+  { key: "video-textGenerate", mode: "textGenerate", label: "文生视频", icon: FontSizeOutlined },
+  { key: "video-imageToVideo", mode: "imageToVideo", label: "图生视频", icon: PictureOutlined },
+  { key: "video-firstLastFrame", mode: "firstLastFrame", label: "首尾帧视频", icon: VideoCameraOutlined },
+];
+
+function openVideoEntry(mode: VideoEntryMode) {
+  mobileDrawerOpen.value = false;
+  router.push({
+    path: "/video-generate",
+    query: { mode },
+  });
+}
+
+function openVideoEntryByMenuKey(key: VideoEntryMenuKey) {
+  const item = videoEntryMenuItems.find((entry) => entry.key === key);
+  if (item) openVideoEntry(item.mode);
+}
+
+const activeVideoEntryMenuKey = computed<VideoEntryMenuKey | "">(() => {
+  if (route.path !== "/video-generate") return "";
+  const mode = Array.isArray(route.query.mode) ? route.query.mode[0] : route.query.mode;
+  if (mode === "textGenerate") return "video-textGenerate";
+  if (mode === "imageToVideo") return "video-imageToVideo";
+  if (mode === "firstLastFrame") return "video-firstLastFrame";
+  return "video-imageToVideo";
+});
+
+const activeMoreFeatureKey = computed<MoreFeatureMenuKey | VideoEntryMenuKey | "">(() => {
+  if (route.path === "/video-generate") return activeVideoEntryMenuKey.value;
   if (route.path.startsWith("/templates")) return "templates";
   if (route.path.startsWith("/history")) return "history";
   return "";
@@ -239,6 +278,12 @@ const activeMoreFeatureKey = computed<MoreFeatureMenuKey | "">(() => {
 function handleMoreFeatureMenu({ key }: { key: string }) {
   if (key === "templates" || key === "history") {
     handleMenuClick({ key });
+  } else if (
+    key === "video-textGenerate"
+    || key === "video-imageToVideo"
+    || key === "video-firstLastFrame"
+  ) {
+    openVideoEntryByMenuKey(key);
   }
 }
 
@@ -248,11 +293,13 @@ const adminMenuItems = computed(() =>
     { key: "/admin/prompt-optimize", label: "提示词优化", icon: ThunderboltOutlined, superAdminOnly: false },
     { key: "/admin/users", label: "用户管理", icon: TeamOutlined, superAdminOnly: false },
     { key: "/admin/user-tasks", label: "用户任务", icon: PictureOutlined, superAdminOnly: false },
+    { key: "/admin/user-videos", label: "用户视频", icon: VideoCameraOutlined, superAdminOnly: false },
     { key: "/admin/user-canvases", label: "用户画布", icon: AppstoreOutlined, superAdminOnly: false },
     { key: "/admin/example-canvases", label: "示例画布", icon: AppstoreOutlined, superAdminOnly: false },
     { key: "/admin/user-conversations", label: "用户对话", icon: CommentOutlined, superAdminOnly: false },
     { key: "/admin/overview", label: "固定概览", icon: DashboardOutlined, superAdminOnly: false },
     { key: "/admin/dashboard", label: "数据统计", icon: BarChartOutlined, superAdminOnly: false },
+    { key: "/admin/video-dashboard", label: "视频数据", icon: VideoCameraOutlined, superAdminOnly: false },
     { key: "/admin/error-analytics", label: "错误统计", icon: BugOutlined, superAdminOnly: false },
     { key: "/admin/general-settings", label: "通用设置", icon: SettingOutlined, superAdminOnly: false },
     { key: "/admin/activities", label: "活动管理", icon: GiftOutlined, superAdminOnly: false },
@@ -263,6 +310,7 @@ const adminMenuItems = computed(() =>
     { key: "/admin/system-messages", label: "系统邮件", icon: MailOutlined, superAdminOnly: false },
     { key: "/admin/cos-config", label: "COS 配置", icon: CloudUploadOutlined, superAdminOnly: true },
     { key: "/admin/external-api-configs", label: "接口管理", icon: KeyOutlined, superAdminOnly: true },
+    { key: "/admin/video-api-configs", label: "视频接口", icon: VideoCameraOutlined, superAdminOnly: true },
     { key: "/admin/generation-scene-categories", label: "生图分类", icon: TagsOutlined, superAdminOnly: true },
     { key: "/admin/chat-api-configs", label: "对话接口", icon: MessageOutlined, superAdminOnly: true },
   ].filter((item) => !item.superAdminOnly || isSuperAdmin.value)
@@ -279,19 +327,19 @@ const adminMenuGroups = computed(() =>
       key: "admin-users",
       label: "用户数据",
       icon: TeamOutlined,
-      itemKeys: ["/admin/users", "/admin/user-tasks", "/admin/user-canvases", "/admin/user-conversations", "/admin/feedbacks", "/admin/system-messages"],
+      itemKeys: ["/admin/users", "/admin/user-tasks", "/admin/user-videos", "/admin/user-canvases", "/admin/user-conversations", "/admin/feedbacks", "/admin/system-messages"],
     },
     {
       key: "admin-analytics",
       label: "数据统计",
       icon: BarChartOutlined,
-      itemKeys: ["/admin/overview", "/admin/dashboard", "/admin/error-analytics", "/admin/redeem-keys", "/admin/payment-orders", "/admin/invite-rewards"],
+      itemKeys: ["/admin/overview", "/admin/dashboard", "/admin/video-dashboard", "/admin/error-analytics", "/admin/redeem-keys", "/admin/payment-orders", "/admin/invite-rewards"],
     },
     {
       key: "admin-third-party",
       label: "第三方管理",
       icon: KeyOutlined,
-      itemKeys: ["/admin/general-settings", "/admin/activities", "/admin/cos-config", "/admin/external-api-configs", "/admin/generation-scene-categories", "/admin/chat-api-configs"],
+      itemKeys: ["/admin/general-settings", "/admin/activities", "/admin/cos-config", "/admin/external-api-configs", "/admin/video-api-configs", "/admin/generation-scene-categories", "/admin/chat-api-configs"],
     },
   ].map((group) => ({
     ...group,
@@ -340,6 +388,7 @@ const selectedKeys = computed(() => {
   if (p.startsWith("/admin")) return ["admin"];
   if (p === "/") return [];
   if (p.startsWith("/templates")) return ["more"];
+  if (p === "/video-generate") return ["more", activeVideoEntryMenuKey.value];
   if (p.startsWith("/chat")) return ["chat"];
   if (p.startsWith("/canvas")) return ["canvas"];
   if (p === "/batch-generate") return ["batch-generate"];
@@ -409,6 +458,13 @@ function handleMenuClick({ key }: { key: string }) {
   else if (key === "textGenerate" || key === "imageEdit" || key === "inpaint" || key === "smartCutout" || key === "promptReverse") {
     openGenerateEntry(key);
     return;
+  }
+  else if (
+    key === "video-textGenerate"
+    || key === "video-imageToVideo"
+    || key === "video-firstLastFrame"
+  ) {
+    openVideoEntryByMenuKey(key);
   }
   else if (key === "history") {
     if (!auth.isLoggedIn) {
@@ -1305,6 +1361,14 @@ watch(purchaseDialogOpen, (open) => {
                 <img v-else :src="getPrimaryMenuIconSrc(item)" :alt="item.label" class="nav-menu-icon" />
               </template>
               <template #title>{{ item.label }}</template>
+              <a-sub-menu key="video-generate" popup-class-name="warm-dropdown">
+                <template #icon><VideoCameraOutlined /></template>
+                <template #title>AI 视频</template>
+                <a-menu-item v-for="subItem in videoEntryMenuItems" :key="subItem.key">
+                  <template #icon><component :is="subItem.icon" /></template>
+                  {{ subItem.label }}
+                </a-menu-item>
+              </a-sub-menu>
               <a-menu-item v-for="subItem in moreFeatureMenuItems" :key="subItem.key">
                 <template #icon><component :is="subItem.icon" /></template>
                 {{ subItem.label }}
@@ -1470,6 +1534,14 @@ watch(purchaseDialogOpen, (open) => {
             </button>
             <template #overlay>
               <a-menu :selected-keys="activeMoreFeatureKey ? [activeMoreFeatureKey] : []" @click="handleMoreFeatureMenu">
+                <a-sub-menu key="video-generate" popup-class-name="warm-dropdown">
+                  <template #icon><VideoCameraOutlined /></template>
+                  <template #title>AI 视频</template>
+                  <a-menu-item v-for="subItem in videoEntryMenuItems" :key="subItem.key">
+                    <template #icon><component :is="subItem.icon" /></template>
+                    {{ subItem.label }}
+                  </a-menu-item>
+                </a-sub-menu>
                 <a-menu-item v-for="subItem in moreFeatureMenuItems" :key="subItem.key">
                   <template #icon><component :is="subItem.icon" /></template>
                   {{ subItem.label }}
@@ -1711,6 +1783,14 @@ watch(purchaseDialogOpen, (open) => {
                   <img v-else :src="getPrimaryMenuIconSrc(item)" :alt="item.label" class="nav-menu-icon" />
                 </template>
                 <template #title>{{ item.label }}</template>
+                <a-sub-menu key="video-generate">
+                  <template #icon><VideoCameraOutlined /></template>
+                  <template #title>AI 视频</template>
+                  <a-menu-item v-for="subItem in videoEntryMenuItems" :key="subItem.key">
+                    <template #icon><component :is="subItem.icon" /></template>
+                    {{ subItem.label }}
+                  </a-menu-item>
+                </a-sub-menu>
                 <a-menu-item v-for="subItem in moreFeatureMenuItems" :key="subItem.key">
                   <template #icon><component :is="subItem.icon" /></template>
                   {{ subItem.label }}

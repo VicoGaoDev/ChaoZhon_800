@@ -14,6 +14,7 @@ import {
   PictureOutlined,
   PushpinOutlined,
   ReloadOutlined,
+  VideoCameraOutlined,
 } from "@ant-design/icons-vue";
 import { useRoute, useRouter } from "vue-router";
 import { getAdminHistoryCards, getAdminHistoryDetail, getAdminUserDetail, listUserOptions } from "@/api/admin";
@@ -34,6 +35,7 @@ import FeedbackDialog from "@/components/feedback/FeedbackDialog.vue";
 import HistoryDetailDialog from "@/components/history/HistoryDetailDialog.vue";
 import TemplateEditorDialog from "@/components/templates/TemplateEditorDialog.vue";
 import { withBaseUrl } from "@/lib/assets";
+import { saveImageToVideoDraft } from "@/lib/videoGenerateDraft";
 import { useAuthStore } from "@/stores/auth";
 import {
   HISTORY_GRID_COLUMN_COUNT_KEY,
@@ -736,6 +738,22 @@ function canEditHistoryImage(item: UserHistoryCard) {
   return item.status !== "failed" && !isHistoryItemExpired(item);
 }
 
+function canGenerateVideoFromHistoryItem(item: UserHistoryCard) {
+  if (isAdminHistoryView.value) return false;
+  if (item.item_type !== "task" || isPromptHistoryMode(item.mode) || item.status !== "success") return false;
+  if (isHistoryItemExpired(item)) return false;
+  return Boolean(item.image_url || item.preview_url || item.thumb_url);
+}
+
+function handleGenerateVideo(item: UserHistoryCard) {
+  const referenceImage = item.image_url || item.preview_url || item.thumb_url || "";
+  if (!referenceImage || !saveImageToVideoDraft({ referenceImage, prompt: item.prompt || "" })) {
+    message.warning("当前结果图暂不可用于生成视频");
+    return;
+  }
+  router.push("/video-generate");
+}
+
 function canCreateTemplateFromHistory(item: UserHistoryCard) {
   return auth.isSuperAdmin
     && item.status === "success"
@@ -1412,6 +1430,11 @@ function handleEditImage(item: UserHistoryCard) {
               <a-tooltip v-if="canHistoryViewOriginal(item)" title="查看原图">
                 <a-button shape="circle" type="text" class="history-overlay-btn" @click.stop="handleViewOriginal(item)">
                   <template #icon><EyeOutlined /></template>
+                </a-button>
+              </a-tooltip>
+              <a-tooltip v-if="canGenerateVideoFromHistoryItem(item)" title="生成视频">
+                <a-button shape="circle" type="text" class="history-overlay-btn" @click.stop="handleGenerateVideo(item)">
+                  <template #icon><VideoCameraOutlined /></template>
                 </a-button>
               </a-tooltip>
               <a-tooltip v-if="item.status === 'success' && canEditHistoryImage(item)" title="结果图编辑">

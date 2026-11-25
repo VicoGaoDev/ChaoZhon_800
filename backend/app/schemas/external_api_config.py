@@ -264,6 +264,13 @@ class RenderedExternalApiConfig(BaseModel):
     payload: Any
 
 
+class RenderedPollExternalApiConfig(BaseModel):
+    request_url: str
+    method: str = "GET"
+    headers: dict[str, str]
+    payload: Any
+
+
 class GenerationModelOptionOut(BaseModel):
     model_key: str
     model_label: str

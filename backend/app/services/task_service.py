@@ -68,20 +68,9 @@ def _today_failure_refund_window() -> tuple:
 
 
 def get_today_task_failure_refund_count(db: Session, user_id: int) -> int:
-    today_start, tomorrow_start = _today_failure_refund_window()
-    rows = (
-        db.query(CreditLog.id)
-        .filter(
-            CreditLog.user_id == user_id,
-            CreditLog.type == "allocate",
-            CreditLog.description == TASK_FAILURE_REFUND_DESCRIPTION,
-            CreditLog.created_at >= today_start,
-            CreditLog.created_at < tomorrow_start,
-        )
-        .with_for_update()
-        .all()
-    )
-    return len(rows)
+    from app.services.failure_refund_service import get_today_failure_refund_count
+
+    return get_today_failure_refund_count(db, user_id)
 
 
 def refund_task_credit_for_generation_failure_if_needed(

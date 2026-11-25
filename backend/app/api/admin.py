@@ -8,7 +8,7 @@ from app.api.deps import require_admin, require_superadmin
 from app.models.user import User
 from app.schemas.admin import (
     CreateUserRequest, UserOut, UserListResponse, UpdateStatusRequest, UpdateRoleRequest,
-    UpdateWhitelistRequest, UpdateRemarkRequest, ResetPasswordRequest, StatsOut, AllocateCreditsRequest, ResetCreditsRequest, CreditLogOut,
+    UpdateWhitelistRequest, UpdateRemarkRequest, ResetPasswordRequest, StatsOut, VideoStatsOut, AllocateCreditsRequest, ResetCreditsRequest, CreditLogOut,
     CreateRedeemKeysBatchRequest, RedeemKeyBatchOut, RedeemKeyOut, UpdateRedeemKeyStatusRequest, PaymentOrderAdminOut,
     AnalyticsSummaryOut, AnalyticsTimeseriesOut, AnalyticsBreakdownOut, AnalyticsRedeemRevenueOut,
     ErrorAnalyticsOut, ErrorCategoryTimeseriesOut, ErrorTaskListOut, DailyReportTestOut, ApiAlertTestOut,
@@ -24,6 +24,7 @@ from app.schemas.chat import ChatMessageListOut, ChatSessionAdminListOut, ChatSe
 from app.schemas.canvas import CanvasListResponse
 from app.schemas.history import HistoryResponse, UserHistoryCardItem, UserHistoryResponse
 from app.schemas.task import TaskOut
+from app.schemas.video_task import AdminVideoTaskListOut, VideoTaskOut
 from app.services.business_id_service import get_user_by_business_id
 from app.services.admin_service import (
     create_user, list_users, list_users_page, list_user_options, get_user_detail, update_user_status, update_user_role,
@@ -31,6 +32,13 @@ from app.services.admin_service import (
     list_payment_orders,
     get_analytics_summary, get_analytics_timeseries, get_analytics_breakdown, get_analytics_redeem_revenue,
     get_analytics_payment_revenue, get_error_analytics, get_error_category_timeseries, get_error_tasks,
+    get_video_stats, get_video_analytics_summary, get_video_analytics_timeseries, get_video_analytics_breakdown,
+)
+from app.services.video_task_service import (
+    expire_stale_video_tasks,
+    get_video_task_detail,
+    list_admin_video_tasks,
+    serialize_video_task,
 )
 from app.services.credit_redeem_service import create_redeem_key_batch, list_redeem_keys, update_redeem_key_status
 from app.services.promo_service import get_user_promo_dashboard_for_admin
@@ -392,6 +400,147 @@ def admin_stats(
     return get_stats(db)
 
 
+@router.get("/video-stats", response_model=VideoStatsOut)
+def admin_video_stats(
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return get_video_stats(db)
+
+
+@router.get("/video-analytics/summary", response_model=AnalyticsSummaryOut)
+def admin_video_analytics_summary(
+    granularity: str = Query("day", pattern="^(3hour|day|week|month)$"),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    user_id: Optional[str] = Query(None),
+    source: Optional[str] = Query(None, pattern="^(web|app|api)$"),
+    model: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None, pattern="^(text_to_video|image_to_video|first_last_frame)$"),
+    status: Optional[str] = Query(None, pattern="^(pending|queued|processing|success|failed)$"),
+    include_unsafe_tasks: bool = Query(True),
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    resolved_user_id = _resolve_optional_user_id(db, user_id)
+    return get_video_analytics_summary(
+        db,
+        granularity=granularity,
+        start_date=start_date,
+        end_date=end_date,
+        user_id=resolved_user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        status_filter=status,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+
+
+@router.get("/video-analytics/timeseries", response_model=AnalyticsTimeseriesOut)
+def admin_video_analytics_timeseries(
+    granularity: str = Query("day", pattern="^(3hour|day|week|month)$"),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    user_id: Optional[str] = Query(None),
+    source: Optional[str] = Query(None, pattern="^(web|app|api)$"),
+    model: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None, pattern="^(text_to_video|image_to_video|first_last_frame)$"),
+    status: Optional[str] = Query(None, pattern="^(pending|queued|processing|success|failed)$"),
+    include_unsafe_tasks: bool = Query(True),
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    resolved_user_id = _resolve_optional_user_id(db, user_id)
+    return get_video_analytics_timeseries(
+        db,
+        granularity=granularity,
+        start_date=start_date,
+        end_date=end_date,
+        user_id=resolved_user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        status_filter=status,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+
+
+@router.get("/video-analytics/breakdown", response_model=AnalyticsBreakdownOut)
+def admin_video_analytics_breakdown(
+    granularity: str = Query("day", pattern="^(3hour|day|week|month)$"),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    user_id: Optional[str] = Query(None),
+    source: Optional[str] = Query(None, pattern="^(web|app|api)$"),
+    model: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None, pattern="^(text_to_video|image_to_video|first_last_frame)$"),
+    status: Optional[str] = Query(None, pattern="^(pending|queued|processing|success|failed)$"),
+    include_unsafe_tasks: bool = Query(True),
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    resolved_user_id = _resolve_optional_user_id(db, user_id)
+    return get_video_analytics_breakdown(
+        db,
+        granularity=granularity,
+        start_date=start_date,
+        end_date=end_date,
+        user_id=resolved_user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        status_filter=status,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+
+
+@router.get("/video-tasks", response_model=AdminVideoTaskListOut)
+def admin_video_tasks(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    source: Optional[str] = Query(None, pattern="^(web|app|api)$"),
+    model: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None, pattern="^(text_to_video|image_to_video|first_last_frame)$"),
+    prompt: Optional[str] = Query(None),
+    status: Optional[str] = Query(None, pattern="^(pending|queued|processing|success|failed)$"),
+    user_id: Optional[str] = Query(None),
+    used_fallback_api: Optional[bool] = Query(None),
+    include_unsafe_tasks: bool = Query(True),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    expire_stale_video_tasks(db)
+    return list_admin_video_tasks(
+        db,
+        page=page,
+        page_size=page_size,
+        user_id=_resolve_optional_user_id(db, user_id),
+        source=source,
+        model=model,
+        mode=mode,
+        prompt=prompt,
+        status=status,
+        used_fallback_api=used_fallback_api,
+        include_unsafe_tasks=include_unsafe_tasks,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
+@router.get("/video-tasks/{task_id}", response_model=VideoTaskOut)
+def admin_video_task_detail(
+    task_id: str,
+    _user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    expire_stale_video_tasks(db)
+    task = get_video_task_detail(db, task_id)
+    return serialize_video_task(task)
+
+
 @router.get("/invite-rewards", response_model=dict)
 def admin_invite_rewards(
     _user: User = Depends(require_admin),
@@ -547,6 +696,7 @@ def admin_analytics_payment_revenue(
 
 @router.get("/analytics/errors", response_model=ErrorAnalyticsOut)
 def admin_error_analytics(
+    task_kind: str = Query("image", pattern="^(image|video)$"),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     model: Optional[str] = Query(None),
@@ -557,6 +707,7 @@ def admin_error_analytics(
 ):
     return get_error_analytics(
         db,
+        task_kind=task_kind,
         start_date=start_date,
         end_date=end_date,
         model=model,
@@ -567,6 +718,7 @@ def admin_error_analytics(
 
 @router.get("/analytics/errors/timeseries", response_model=ErrorCategoryTimeseriesOut)
 def admin_error_category_timeseries(
+    task_kind: str = Query("image", pattern="^(image|video)$"),
     granularity: str = Query("3hour", pattern="^(1hour|3hour|6hour)$"),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
@@ -578,6 +730,7 @@ def admin_error_category_timeseries(
 ):
     return get_error_category_timeseries(
         db,
+        task_kind=task_kind,
         granularity=granularity,
         start_date=start_date,
         end_date=end_date,
@@ -589,6 +742,7 @@ def admin_error_category_timeseries(
 
 @router.get("/analytics/errors/tasks", response_model=ErrorTaskListOut)
 def admin_error_tasks(
+    task_kind: str = Query("image", pattern="^(image|video)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     start_date: Optional[datetime] = Query(None),
@@ -601,6 +755,7 @@ def admin_error_tasks(
 ):
     return get_error_tasks(
         db,
+        task_kind=task_kind,
         page=page,
         page_size=page_size,
         start_date=start_date,

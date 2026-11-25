@@ -1491,6 +1491,10 @@ def _sync_fallback_allowed() -> bool:
     return settings.allow_sync_generation_fallback
 
 
+def _celery_dispatch_available() -> bool:
+    return bool(CELERY_AVAILABLE and celery_app)
+
+
 def get_generation_dispatch_mode() -> str:
     if CELERY_AVAILABLE and celery_app:
         return "celery"

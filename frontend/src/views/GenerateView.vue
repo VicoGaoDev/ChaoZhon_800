@@ -14,6 +14,7 @@ import {
   DownloadOutlined,
   EditOutlined,
   EllipsisOutlined,
+  VideoCameraOutlined,
   EyeOutlined,
   PictureOutlined,
   SearchOutlined,
@@ -82,6 +83,7 @@ import SketchBoardIcon from "@/components/icons/SketchBoardIcon.vue";
 import PromptInterceptionTip from "@/components/generate/PromptInterceptionTip.vue";
 import { usePointerSortableList } from "@/composables/usePointerSortableList";
 import { withBaseUrl } from "@/lib/assets";
+import { saveImageToVideoDraft } from "@/lib/videoGenerateDraft";
 import {
   getAssetQuotaFullMessage,
   resolveAssetQuotaErrorMessage,
@@ -3285,7 +3287,7 @@ function collapseGeneratedResultMore(item: { taskLocalId: string; index: number;
 }
 
 function hasGeneratedMoreActions(task: GeneratedTaskItem, img: ImageResult) {
-  return canEditGeneratedImage(task, img) || canInpaintGeneratedImage(task, img);
+  return canEditGeneratedImage(task, img) || canInpaintGeneratedImage(task, img) || canGenerateVideoFromGeneratedImage(task, img);
 }
 
 function openFeedbackDialogForGeneratedTask(task: GeneratedTaskItem) {
@@ -3333,6 +3335,19 @@ function canEditGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
 
 function canInpaintGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
   return canEditGeneratedImage(task, img) && !!(img.image_url || img.preview_url || img.thumb_url);
+}
+
+function canGenerateVideoFromGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
+  return canEditGeneratedImage(task, img) && !!(img.image_url || img.preview_url || img.thumb_url);
+}
+
+function handleGenerateVideoFromGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
+  const referenceImage = img.image_url || img.preview_url || img.thumb_url || "";
+  if (!referenceImage || !saveImageToVideoDraft({ referenceImage, prompt: task.prompt || "" })) {
+    message.warning("当前结果图暂不可用于生成视频");
+    return;
+  }
+  router.push("/video-generate");
 }
 
 function handleInpaintGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
@@ -5406,6 +5421,11 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                       <img :src="getGeneratedResultDisplayUrl(item.task, item.image)" alt="生成结果" loading="lazy" />
                       <div class="result-actions">
                         <template v-if="isGeneratedResultMoreExpanded(item)">
+                          <a-tooltip v-if="canGenerateVideoFromGeneratedImage(item.task, item.image)" title="生成视频">
+                            <a-button shape="circle" class="icon-chip" @click.stop="handleGenerateVideoFromGeneratedImage(item.task, item.image)">
+                              <template #icon><VideoCameraOutlined /></template>
+                            </a-button>
+                          </a-tooltip>
                           <a-tooltip v-if="canEditGeneratedImage(item.task, item.image)" title="结果图编辑">
                             <a-button shape="circle" class="icon-chip" @click.stop="handleEditImageTask(item.task, item.image)">
                               <template #icon><EditOutlined /></template>
@@ -5473,6 +5493,11 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                       </div>
                       <div class="result-actions">
                         <template v-if="isGeneratedResultMoreExpanded(item)">
+                          <a-tooltip v-if="canGenerateVideoFromGeneratedImage(item.task, item.image)" title="生成视频">
+                            <a-button shape="circle" class="icon-chip" @click.stop="handleGenerateVideoFromGeneratedImage(item.task, item.image)">
+                              <template #icon><VideoCameraOutlined /></template>
+                            </a-button>
+                          </a-tooltip>
                           <a-tooltip v-if="canEditGeneratedImage(item.task, item.image)" title="结果图编辑">
                             <a-button shape="circle" class="icon-chip" @click.stop="handleEditImageTask(item.task, item.image)">
                               <template #icon><EditOutlined /></template>

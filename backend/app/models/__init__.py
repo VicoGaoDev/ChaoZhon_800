@@ -39,6 +39,11 @@ from app.models.example_canvas_project import ExampleCanvasProject
 from app.models.template import Template
 from app.models.template_tag import TemplateTag
 from app.models.template_tag_relation import TemplateTagRelation
+from app.models.video_external_api_config import VideoExternalApiConfig
+from app.models.video_external_api_scene_binding import VideoExternalApiSceneBinding
+from app.models.video_task import VideoTask
+from app.models.video_result import VideoResult
+from app.models.video_task_api_attempt import VideoTaskApiAttempt
 
 __all__ = [
     "User",
@@ -83,4 +88,9 @@ __all__ = [
     "Template",
     "TemplateTag",
     "TemplateTagRelation",
+    "VideoExternalApiConfig",
+    "VideoExternalApiSceneBinding",
+    "VideoTask",
+    "VideoResult",
+    "VideoTaskApiAttempt",
 ]

@@ -4,11 +4,13 @@ import { message } from "ant-design-vue";
 import dayjs from "dayjs";
 import type { Dayjs } from "dayjs";
 import { BugOutlined } from "@ant-design/icons-vue";
-import { getAdminErrorAnalytics, getAdminErrorCategoryTimeseries, getAdminErrorTasks, getAdminHistoryDetail } from "@/api/admin";
+import { getAdminErrorAnalytics, getAdminErrorCategoryTimeseries, getAdminErrorTasks, getAdminHistoryDetail, getAdminVideoTaskDetail } from "@/api/admin";
 import { getGenerationModels, getTaskScenes } from "@/api/config";
+import { getVideoTaskScenes } from "@/api/videoConfig";
 import { isSessionExpiredError } from "@/lib/authError";
 import { VChart } from "@/components/admin/charting";
 import HistoryDetailDialog from "@/components/history/HistoryDetailDialog.vue";
+import VideoTaskDetailDialog from "@/components/video/VideoTaskDetailDialog.vue";
 import { formatGenerationTaskFailureMessage } from "@/lib/generationErrors";
 import type {
   AdminErrorAnalytics,
@@ -18,6 +20,8 @@ import type {
   GenerationModelOption,
   TaskSceneConfig,
   UserHistoryCard,
+  VideoTaskResult,
+  VideoTaskSceneConfig,
 } from "@/types";
 
 type DatePreset = "today" | "3d" | "7d" | "30d";
@@ -28,6 +32,11 @@ const dateRange = ref<[Dayjs, Dayjs] | null>(null);
 const analytics = ref<AdminErrorAnalytics | null>(null);
 const errorTrend = ref<AdminErrorCategoryTimeseries | null>(null);
 const modelFilter = ref<string | undefined>(undefined);
+const taskKind = ref<"image" | "video">("image");
+const videoScenes = ref<VideoTaskSceneConfig[]>([]);
+const videoDetailOpen = ref(false);
+const videoDetailLoading = ref(false);
+const videoDetailItem = ref<VideoTaskResult | null>(null);
 const fallbackOnly = ref(false);
 const trendGranularity = ref<ErrorTrendGranularity>("3hour");
 const selectedErrorCategory = ref<string | undefined>(undefined);
@@ -217,6 +226,12 @@ const trendOption = computed(() => ({
 
 const modelOptions = computed(() => {
   const optionMap = new Map<string, string>();
+  if (taskKind.value === "video") {
+    videoScenes.value.forEach((item) => {
+      optionMap.set(item.scene_key, item.display_name || item.scene_label);
+    });
+    return Array.from(optionMap.entries()).map(([value, label]) => ({ value, label }));
+  }
   generationModels.value.forEach((item) => {
     optionMap.set(item.model_key, item.model_label);
   });
@@ -284,6 +299,7 @@ function handleDateRangeChange() {
 
 function handleReset() {
   applyPreset("today");
+  taskKind.value = "image";
   modelFilter.value = undefined;
   fallbackOnly.value = false;
   trendGranularity.value = "3hour";
@@ -310,9 +326,14 @@ function handleFallbackFilterChange() {
 
 async function loadModelOptions() {
   try {
-    const [models, scenes] = await Promise.all([getGenerationModels(), getTaskScenes()]);
+    const [models, scenes, videoSceneList] = await Promise.all([
+      getGenerationModels(),
+      getTaskScenes(),
+      getVideoTaskScenes().catch(() => [] as VideoTaskSceneConfig[]),
+    ]);
     generationModels.value = models;
     taskScenes.value = scenes;
+    videoScenes.value = videoSceneList;
   } catch {
     generationModels.value = [];
     taskScenes.value = [];
@@ -326,6 +347,7 @@ async function load() {
     const queryRange = getEffectiveQueryRange();
     const [analyticsResult, trendResult] = await Promise.all([
       getAdminErrorAnalytics({
+        task_kind: taskKind.value,
         start_date: queryRange?.start_date,
         end_date: queryRange?.end_date,
         model: modelFilter.value,
@@ -333,6 +355,7 @@ async function load() {
         used_fallback_api: fallbackOnly.value ? true : undefined,
       }),
       getAdminErrorCategoryTimeseries({
+        task_kind: taskKind.value,
         granularity: trendGranularity.value,
         start_date: formatQueryDate(dateRange.value[0].startOf("day")),
         end_date: formatQueryDate(dateRange.value[1].endOf("day")),
@@ -364,6 +387,7 @@ async function loadTaskTable(page = taskTablePage.value) {
   try {
     const queryRange = getEffectiveQueryRange();
     const res = await getAdminErrorTasks({
+      task_kind: taskKind.value,
       page,
       page_size: TASK_TABLE_PAGE_SIZE,
       start_date: queryRange?.start_date,
@@ -436,7 +460,18 @@ function modeLabel(value: string) {
   if (value === "smart_cutout") return "智能抠图";
   if (value === "promptReverse") return "提示词反推";
   if (value === "promptOptimize") return "提示词优化";
+  if (value === "text_to_video") return "文生视频";
+  if (value === "image_to_video") return "图生视频";
+  if (value === "first_last_frame") return "首尾帧";
   return value;
+}
+
+function handleTaskKindChange() {
+  modelFilter.value = undefined;
+  selectedErrorCategory.value = undefined;
+  selectedBucketLabel.value = undefined;
+  drilledDateRange.value = null;
+  load();
 }
 
 function sourceLabel(value: string) {
@@ -483,6 +518,27 @@ function fallbackStatusClass(value?: AdminErrorTaskItem["fallback_status"]) {
 }
 
 async function openTaskDetail(record: AdminErrorTaskItem) {
+  if (taskKind.value === "video") {
+    videoDetailOpen.value = true;
+    videoDetailLoading.value = true;
+    videoDetailItem.value = null;
+    const requestKey = record.task_id;
+    activeDetailRequestKey = requestKey;
+    try {
+      const detail = await getAdminVideoTaskDetail(record.task_id);
+      if (activeDetailRequestKey !== requestKey) return;
+      videoDetailItem.value = detail;
+    } catch {
+      if (activeDetailRequestKey !== requestKey) return;
+      videoDetailOpen.value = false;
+      message.error("获取视频任务详情失败");
+    } finally {
+      if (activeDetailRequestKey === requestKey) {
+        videoDetailLoading.value = false;
+      }
+    }
+    return;
+  }
   detailOpen.value = true;
   detailLoading.value = true;
   detailItem.value = null;
@@ -538,6 +594,15 @@ onMounted(async () => {
           class="analytics-filter-date"
           @change="handleDateRangeChange"
         />
+        <a-radio-group
+          v-model:value="taskKind"
+          class="analytics-segmented-group analytics-segmented-group-secondary"
+          button-style="solid"
+          @change="handleTaskKindChange"
+        >
+          <a-radio-button value="image">图片</a-radio-button>
+          <a-radio-button value="video">视频</a-radio-button>
+        </a-radio-group>
         <a-select
           v-model:value="modelFilter"
           allow-clear
@@ -796,6 +861,14 @@ onMounted(async () => {
     show-error-message
     show-attempt-response-preview
     @update:open="detailOpen = $event"
+  />
+  <VideoTaskDetailDialog
+    :open="videoDetailOpen"
+    :item="videoDetailItem"
+    :loading="videoDetailLoading"
+    :model-options="modelOptions"
+    :show-reedit="false"
+    @update:open="videoDetailOpen = $event"
   />
 </template>
 

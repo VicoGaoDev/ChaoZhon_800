@@ -14,7 +14,17 @@ from app.models.credit_log import CreditLog
 from app.models.credit_redeem_key import CreditRedeemKey
 from app.models.payment_order import PaymentOrder
 from app.services.business_id_service import get_user_by_business_id, task_external_id, user_external_id
-from app.services.content_safety_service import build_exclude_content_safety_failed_task_clause
+from app.models.video_task import VideoTask
+from app.models.video_task_api_attempt import VideoTaskApiAttempt
+from app.services.content_safety_service import (
+    build_content_safety_error_clause,
+    build_exclude_content_safety_failed_task_clause,
+)
+from app.services.video_task_service import (
+    VIDEO_TASK_ENQUEUE_REFUND_PREFIX,
+    VIDEO_TASK_FAILURE_REFUND_PREFIX,
+    is_video_task_credit_refunded,
+)
 from app.services.prompt_optimize_service import (
     PROMPT_OPTIMIZE_CREDIT_LOG_DESCRIPTION,
     PROMPT_OPTIMIZE_MODE,
@@ -53,6 +63,12 @@ TASK_CREDIT_REFUND_DESCRIPTIONS = (
 
 def _non_whitelisted_user_filter():
     return User.is_whitelisted.is_(False)
+
+
+def _analytics_user_filter():
+    return User.role != "superadmin", _non_whitelisted_user_filter()
+
+
 
 
 def _get_first_admin_id(db: Session) -> int | None:
@@ -2052,9 +2068,377 @@ def _summarize_task_attempts_for_error_row(
     }
 
 
+
+VIDEO_TASK_TYPE_TEXT_TO_VIDEO = "text_to_video"
+VIDEO_TASK_TYPE_IMAGE_TO_VIDEO = "image_to_video"
+VIDEO_TASK_TYPE_FIRST_LAST_FRAME = "first_last_frame"
+ERROR_ANALYTICS_TASK_KIND_IMAGE = "image"
+ERROR_ANALYTICS_TASK_KIND_VIDEO = "video"
+
+def _video_task_type_for_task(task: VideoTask) -> str:
+    generation_mode = (getattr(task, "generation_mode", "") or "").strip()
+    if generation_mode in {
+        VIDEO_TASK_TYPE_TEXT_TO_VIDEO,
+        VIDEO_TASK_TYPE_IMAGE_TO_VIDEO,
+        VIDEO_TASK_TYPE_FIRST_LAST_FRAME,
+    }:
+        return generation_mode
+    reference_images = (task.reference_images or "").strip()
+    if reference_images and reference_images != "[]":
+        return VIDEO_TASK_TYPE_IMAGE_TO_VIDEO
+    return VIDEO_TASK_TYPE_TEXT_TO_VIDEO
+
+
+def _get_refunded_video_task_ids(db: Session, task_ids: list[int]) -> set[int]:
+    normalized_ids = [int(task_id) for task_id in task_ids if task_id]
+    if not normalized_ids:
+        return set()
+    rows = (
+        db.query(CreditLog.description)
+        .filter(
+            CreditLog.type == "allocate",
+            or_(
+                CreditLog.description.like(f"{VIDEO_TASK_FAILURE_REFUND_PREFIX} %"),
+                CreditLog.description.like(f"{VIDEO_TASK_ENQUEUE_REFUND_PREFIX} %"),
+            ),
+        )
+        .all()
+    )
+    refunded_business_ids = {
+        (description or "").rsplit(" ", 1)[-1].strip()
+        for (description,) in rows
+        if description and " " in description
+    }
+    if not refunded_business_ids:
+        return set()
+    return {
+        int(task.id)
+        for task in db.query(VideoTask.id, VideoTask.business_id).filter(VideoTask.id.in_(normalized_ids)).all()
+        if (task.business_id or "") in refunded_business_ids
+    }
+
+
+def get_video_stats(db: Session) -> dict:
+    now = datetime.now(timezone.utc)
+    base_query = (
+        db.query(VideoTask)
+        .join(User, User.id == VideoTask.user_id)
+        .filter(*_analytics_user_filter())
+    )
+    total_tasks = base_query.count()
+    refunded_video_task_ids = _get_refunded_video_task_ids(db, [task_id for (task_id,) in base_query.with_entities(VideoTask.id).all()])
+    total_credit_cost = sum(
+        max(0, int(task.credit_cost or 0) - (int(task.credit_cost or 0) if task.id in refunded_video_task_ids else 0))
+        for task in base_query.with_entities(VideoTask.id, VideoTask.credit_cost).all()
+    )
+    total_users = (
+        db.query(func.count(func.distinct(VideoTask.user_id)))
+        .join(User, User.id == VideoTask.user_id)
+        .filter(*_analytics_user_filter())
+        .scalar()
+    )
+    active_users = (
+        db.query(func.count(func.distinct(VideoTask.user_id)))
+        .join(User, User.id == VideoTask.user_id)
+        .filter(
+            *_analytics_user_filter(),
+            VideoTask.created_at >= now - timedelta(days=7),
+        )
+        .scalar()
+    )
+    success_tasks = base_query.filter(VideoTask.status == "success").count()
+    failed_tasks = base_query.filter(VideoTask.status == "failed").count()
+    return {
+        "total_users": int(total_users or 0),
+        "total_tasks": int(total_tasks or 0),
+        "total_credit_cost": int(total_credit_cost or 0),
+        "active_users": int(active_users or 0),
+        "success_tasks": int(success_tasks or 0),
+        "failed_tasks": int(failed_tasks or 0),
+    }
+
+
+def _video_task_query(
+    db: Session,
+    *,
+    start_date: datetime,
+    end_date: datetime,
+    status_filter: str | None = None,
+    user_id: int | None = None,
+    source: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    include_unsafe_tasks: bool = True,
+):
+    query = db.query(VideoTask).join(User, User.id == VideoTask.user_id).filter(
+        VideoTask.created_at >= _to_db_datetime(start_date),
+        VideoTask.created_at <= _to_db_datetime(end_date),
+        *_analytics_user_filter(),
+    )
+    if status_filter:
+        query = query.filter(VideoTask.status == status_filter)
+    if user_id:
+        query = query.filter(VideoTask.user_id == user_id)
+    if source:
+        query = query.filter(VideoTask.source == source)
+    if model:
+        query = query.filter(VideoTask.model == model)
+    if not include_unsafe_tasks:
+        query = query.filter(build_exclude_content_safety_failed_task_clause(VideoTask.status, VideoTask.error_message))
+    if mode == VIDEO_TASK_TYPE_TEXT_TO_VIDEO:
+        query = query.filter(
+            (VideoTask.generation_mode == VIDEO_TASK_TYPE_TEXT_TO_VIDEO)
+            | (
+                ((VideoTask.generation_mode == "") | (VideoTask.generation_mode.is_(None)))
+                & ((VideoTask.reference_images == "") | (VideoTask.reference_images == "[]"))
+            )
+        )
+    elif mode == VIDEO_TASK_TYPE_IMAGE_TO_VIDEO:
+        query = query.filter(
+            (VideoTask.generation_mode == VIDEO_TASK_TYPE_IMAGE_TO_VIDEO)
+            | (
+                ((VideoTask.generation_mode == "") | (VideoTask.generation_mode.is_(None)))
+                & VideoTask.reference_images.is_not(None)
+                & VideoTask.reference_images.notin_(["", "[]"])
+            )
+        )
+    elif mode == VIDEO_TASK_TYPE_FIRST_LAST_FRAME:
+        query = query.filter(VideoTask.generation_mode == VIDEO_TASK_TYPE_FIRST_LAST_FRAME)
+    return query
+
+
+def _build_video_analytics_records(
+    db: Session,
+    *,
+    start_date: datetime,
+    end_date: datetime,
+    status_filter: str | None = None,
+    user_id: int | None = None,
+    source: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    include_unsafe_tasks: bool = True,
+) -> list[AnalyticsRecord]:
+    tasks = _video_task_query(
+        db,
+        start_date=start_date,
+        end_date=end_date,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    ).all()
+    refunded_task_ids = _get_refunded_video_task_ids(db, [task.id for task in tasks])
+    return [
+        AnalyticsRecord(
+            user_id=task.user_id,
+            status=task.status or "pending",
+            source=task.source or "web",
+            model=task.model or "未设置",
+            mode=_video_task_type_for_task(task),
+            task_type=_video_task_type_for_task(task),
+            credit_cost=0 if task.id in refunded_task_ids else int(task.credit_cost or 0),
+            created_at=task.created_at,
+            used_fallback_api=bool(task.used_fallback_api),
+        )
+        for task in tasks
+    ]
+
+
+def get_video_analytics_summary(
+    db: Session,
+    *,
+    granularity: str = "day",
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    user_id: int | None = None,
+    source: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    status_filter: str | None = None,
+    include_unsafe_tasks: bool = True,
+) -> dict:
+    current_start, current_end = _align_range(granularity, start_date, end_date)
+    previous_start, previous_end = _previous_range(current_start, current_end, granularity)
+    current_records = _build_video_analytics_records(
+        db,
+        start_date=current_start,
+        end_date=current_end,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+    previous_records = _build_video_analytics_records(
+        db,
+        start_date=previous_start,
+        end_date=previous_end,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+    current_metrics = _task_summary_metrics(current_records)
+    previous_metrics = _task_summary_metrics(previous_records)
+    current_fallback_metrics = _fallback_summary_metrics(current_records)
+    total_users = (
+        db.query(func.count(func.distinct(VideoTask.user_id)))
+        .join(User, User.id == VideoTask.user_id)
+        .filter(*_analytics_user_filter())
+        .scalar()
+    )
+    zero_metric = _metric_payload(0, 0)
+    return {
+        "granularity": granularity,
+        "current_range_label": _format_range_label(current_start, current_end),
+        "previous_range_label": _format_range_label(previous_start, previous_end),
+        "total_users": int(total_users or 0),
+        "tasks_created": _metric_payload(current_metrics["tasks_created"], previous_metrics["tasks_created"]),
+        "success_tasks": _metric_payload(current_metrics["success_tasks"], previous_metrics["success_tasks"]),
+        "failed_tasks": _metric_payload(current_metrics["failed_tasks"], previous_metrics["failed_tasks"]),
+        "credits_consumed": _metric_payload(current_metrics["credits_consumed"], previous_metrics["credits_consumed"]),
+        "new_users": zero_metric,
+        "active_users": _metric_payload(current_metrics["active_users"], previous_metrics["active_users"]),
+        "fallback_task_total": current_fallback_metrics["fallback_task_total"],
+        "fallback_success_tasks": current_fallback_metrics["fallback_success_tasks"],
+        "fallback_failed_tasks": current_fallback_metrics["fallback_failed_tasks"],
+    }
+
+
+def get_video_analytics_timeseries(
+    db: Session,
+    *,
+    granularity: str = "day",
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    user_id: int | None = None,
+    source: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    status_filter: str | None = None,
+    include_unsafe_tasks: bool = True,
+) -> dict:
+    current_start, current_end = _align_range(granularity, start_date, end_date)
+    previous_start, previous_end = _previous_range(current_start, current_end, granularity)
+    current_bucket_starts = _iter_bucket_starts(current_start, current_end, granularity)
+    previous_bucket_starts = _iter_bucket_starts(previous_start, previous_end, granularity)
+    current_records = _build_video_analytics_records(
+        db,
+        start_date=current_start,
+        end_date=current_end,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+    previous_records = _build_video_analytics_records(
+        db,
+        start_date=previous_start,
+        end_date=previous_end,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+    return {
+        "granularity": granularity,
+        "current_range_label": _format_range_label(current_start, current_end),
+        "previous_range_label": _format_range_label(previous_start, previous_end),
+        "current": _build_timeseries_points(
+            current_bucket_starts,
+            granularity=granularity,
+            records=current_records,
+            users=[],
+        ),
+        "previous": _build_timeseries_points(
+            previous_bucket_starts,
+            granularity=granularity,
+            records=previous_records,
+            users=[],
+        ),
+    }
+
+
+def get_video_analytics_breakdown(
+    db: Session,
+    *,
+    granularity: str = "day",
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    user_id: int | None = None,
+    source: str | None = None,
+    model: str | None = None,
+    mode: str | None = None,
+    status_filter: str | None = None,
+    include_unsafe_tasks: bool = True,
+) -> dict:
+    current_start, current_end = _align_range(granularity, start_date, end_date)
+    records = _build_video_analytics_records(
+        db,
+        start_date=current_start,
+        end_date=current_end,
+        status_filter=status_filter,
+        user_id=user_id,
+        source=source,
+        model=model,
+        mode=mode,
+        include_unsafe_tasks=include_unsafe_tasks,
+    )
+    relevant_user_ids = {record.user_id for record in records}
+    users_by_id = {
+        user.id: user
+        for user in db.query(User).filter(User.id.in_(relevant_user_ids)).all()
+    } if relevant_user_ids else {}
+    status_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "credit_cost": 0})
+    source_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "credit_cost": 0})
+    mode_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "credit_cost": 0})
+    model_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "credit_cost": 0})
+    user_task_breakdown: dict[str, dict[str, int]] = defaultdict(lambda: {"count": 0, "credit_cost": 0})
+    for record in records:
+        task_cost = record.credit_cost
+        status_breakdown[record.status or "unknown"]["count"] += 1
+        status_breakdown[record.status or "unknown"]["credit_cost"] += task_cost
+        source_breakdown[record.source or "web"]["count"] += 1
+        source_breakdown[record.source or "web"]["credit_cost"] += task_cost
+        mode_breakdown[record.task_type or VIDEO_TASK_TYPE_TEXT_TO_VIDEO]["count"] += 1
+        mode_breakdown[record.task_type or VIDEO_TASK_TYPE_TEXT_TO_VIDEO]["credit_cost"] += task_cost
+        model_breakdown[record.model or "未设置"]["count"] += 1
+        model_breakdown[record.model or "未设置"]["credit_cost"] += task_cost
+        user = users_by_id.get(record.user_id)
+        if user and user.role != "superadmin":
+            user_task_breakdown[user.username]["count"] += 1
+            user_task_breakdown[user.username]["credit_cost"] += task_cost
+    user_breakdown_rows = _sorted_breakdown(user_task_breakdown)
+    top_users_by_tasks = user_breakdown_rows[:10]
+    top_users_by_credit = sorted(
+        user_breakdown_rows,
+        key=lambda item: (item["credit_cost"], item["count"], item["name"]),
+        reverse=True,
+    )
+    return {
+        "range_label": _format_range_label(current_start, current_end),
+        "status_breakdown": _sorted_breakdown(status_breakdown),
+        "source_breakdown": _sorted_breakdown(source_breakdown),
+        "mode_breakdown": _sorted_breakdown(mode_breakdown),
+        "model_breakdown": _sorted_breakdown(model_breakdown, limit=10),
+        "top_users_by_tasks": top_users_by_tasks,
+        "top_users_by_credit": top_users_by_credit[:10],
+    }
+
 def get_error_analytics(
     db: Session,
     *,
+    task_kind: str = ERROR_ANALYTICS_TASK_KIND_IMAGE,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     model: str | None = None,
@@ -2065,37 +2449,39 @@ def get_error_analytics(
     fallback_task_total = 0
     fallback_success_tasks = 0
     fallback_failed_tasks = 0
+    subject = VideoTask if task_kind == ERROR_ANALYTICS_TASK_KIND_VIDEO else Task
+    attempt = VideoTaskApiAttempt if task_kind == ERROR_ANALYTICS_TASK_KIND_VIDEO else TaskApiAttempt
     if used_fallback_api is True:
         query = (
-            db.query(Task.id, Task.status, TaskApiAttempt.error_message)
-            .join(Task, Task.id == TaskApiAttempt.task_id)
-            .join(User, User.id == Task.user_id)
+            db.query(subject.id, subject.status, attempt.error_message)
+            .join(subject, subject.id == attempt.task_id)
+            .join(User, User.id == subject.user_id)
             .filter(
-                Task.created_at >= _to_db_datetime(current_start),
-                Task.created_at <= _to_db_datetime(current_end),
-                Task.used_fallback_api.is_(True),
-                TaskApiAttempt.is_fallback.is_(False),
-                TaskApiAttempt.status == "failed",
+                subject.created_at >= _to_db_datetime(current_start),
+                subject.created_at <= _to_db_datetime(current_end),
+                subject.used_fallback_api.is_(True),
+                attempt.is_fallback.is_(False),
+                attempt.status == "failed",
                 User.role != "superadmin",
                 _non_whitelisted_user_filter(),
             )
         )
     else:
         query = (
-            db.query(Task.error_message)
-            .join(User, User.id == Task.user_id)
+            db.query(subject.error_message)
+            .join(User, User.id == subject.user_id)
             .filter(
-                Task.created_at >= _to_db_datetime(current_start),
-                Task.created_at <= _to_db_datetime(current_end),
-                Task.status == "failed",
+                subject.created_at >= _to_db_datetime(current_start),
+                subject.created_at <= _to_db_datetime(current_end),
+                subject.status == "failed",
                 User.role != "superadmin",
                 _non_whitelisted_user_filter(),
             )
         )
         if used_fallback_api is False:
-            query = query.filter(Task.used_fallback_api.is_(False))
+            query = query.filter(subject.used_fallback_api.is_(False))
     if model:
-        query = query.filter(Task.model == model)
+        query = query.filter(subject.model == model)
     rows = query.all()
 
     raw_error_count_map: dict[str, int] = defaultdict(int)
@@ -2150,6 +2536,7 @@ def get_error_analytics(
 def get_error_category_timeseries(
     db: Session,
     *,
+    task_kind: str = ERROR_ANALYTICS_TASK_KIND_IMAGE,
     granularity: str = "day",
     start_date: datetime | None = None,
     end_date: datetime | None = None,
@@ -2159,37 +2546,39 @@ def get_error_category_timeseries(
 ) -> dict:
     current_start, current_end = _align_range(granularity, start_date, end_date)
     bucket_starts = _iter_bucket_starts(current_start, current_end, granularity)
+    subject = VideoTask if task_kind == ERROR_ANALYTICS_TASK_KIND_VIDEO else Task
+    attempt = VideoTaskApiAttempt if task_kind == ERROR_ANALYTICS_TASK_KIND_VIDEO else TaskApiAttempt
     if used_fallback_api is True:
         query = (
-            db.query(Task.created_at, TaskApiAttempt.error_message)
-            .join(Task, Task.id == TaskApiAttempt.task_id)
-            .join(User, User.id == Task.user_id)
+            db.query(subject.created_at, attempt.error_message)
+            .join(subject, subject.id == attempt.task_id)
+            .join(User, User.id == subject.user_id)
             .filter(
-                Task.created_at >= _to_db_datetime(current_start),
-                Task.created_at <= _to_db_datetime(current_end),
-                Task.used_fallback_api.is_(True),
-                TaskApiAttempt.is_fallback.is_(False),
-                TaskApiAttempt.status == "failed",
+                subject.created_at >= _to_db_datetime(current_start),
+                subject.created_at <= _to_db_datetime(current_end),
+                subject.used_fallback_api.is_(True),
+                attempt.is_fallback.is_(False),
+                attempt.status == "failed",
                 User.role != "superadmin",
                 _non_whitelisted_user_filter(),
             )
         )
     else:
         query = (
-            db.query(Task.created_at, Task.error_message)
-            .join(User, User.id == Task.user_id)
+            db.query(subject.created_at, subject.error_message)
+            .join(User, User.id == subject.user_id)
             .filter(
-                Task.created_at >= _to_db_datetime(current_start),
-                Task.created_at <= _to_db_datetime(current_end),
-                Task.status == "failed",
+                subject.created_at >= _to_db_datetime(current_start),
+                subject.created_at <= _to_db_datetime(current_end),
+                subject.status == "failed",
                 User.role != "superadmin",
                 _non_whitelisted_user_filter(),
             )
         )
         if used_fallback_api is False:
-            query = query.filter(Task.used_fallback_api.is_(False))
+            query = query.filter(subject.used_fallback_api.is_(False))
     if model:
-        query = query.filter(Task.model == model)
+        query = query.filter(subject.model == model)
     rows = query.all()
 
     category_totals: dict[str, int] = defaultdict(int)
@@ -2237,9 +2626,125 @@ def get_error_category_timeseries(
     }
 
 
+def _load_video_task_attempts_map(db: Session, task_ids: list[int]) -> dict[int, list[VideoTaskApiAttempt]]:
+    normalized_task_ids = [int(task_id) for task_id in task_ids if task_id]
+    if not normalized_task_ids:
+        return {}
+    rows = (
+        db.query(VideoTaskApiAttempt)
+        .filter(VideoTaskApiAttempt.task_id.in_(normalized_task_ids))
+        .order_by(
+            VideoTaskApiAttempt.task_id.asc(),
+            VideoTaskApiAttempt.attempt_index.asc(),
+            VideoTaskApiAttempt.id.asc(),
+        )
+        .all()
+    )
+    attempts_map: dict[int, list[VideoTaskApiAttempt]] = defaultdict(list)
+    for row in rows:
+        attempts_map[int(row.task_id)].append(row)
+    return dict(attempts_map)
+
+
+def _get_video_error_tasks(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    model: str | None,
+    error_category: str | None,
+    used_fallback_api: bool | None,
+) -> dict:
+    if used_fallback_api is True:
+        query = (
+            db.query(VideoTask, User)
+            .join(User, User.id == VideoTask.user_id)
+            .filter(
+                VideoTask.used_fallback_api.is_(True),
+                User.role != "superadmin",
+                _non_whitelisted_user_filter(),
+            )
+        )
+    else:
+        query = (
+            db.query(VideoTask, User)
+            .join(User, User.id == VideoTask.user_id)
+            .filter(
+                VideoTask.status == "failed",
+                User.role != "superadmin",
+                _non_whitelisted_user_filter(),
+            )
+        )
+        if used_fallback_api is False:
+            query = query.filter(VideoTask.used_fallback_api.is_(False))
+    if start_date:
+        query = query.filter(VideoTask.created_at >= _to_db_datetime(start_date))
+    if end_date:
+        query = query.filter(VideoTask.created_at <= _to_db_datetime(end_date))
+    if model:
+        query = query.filter(VideoTask.model == model)
+
+    rows = query.order_by(VideoTask.created_at.desc(), VideoTask.id.desc()).all()
+    items: list[dict] = []
+    attempts_map = _load_video_task_attempts_map(db, [int(task.id) for task, _user in rows]) if used_fallback_api is True else {}
+    for task, user in rows:
+        attempt_summary = {
+            "primary_api_config_name": "",
+            "primary_http_status": None,
+            "primary_error_message": "",
+            "fallback_api_config_name": "",
+            "fallback_status": "unused",
+            "fallback_error_message": "",
+        }
+        if used_fallback_api is True:
+            resolved_summary = _summarize_task_attempts_for_error_row(
+                attempts_map.get(int(task.id), []),
+                error_category=error_category,
+            )
+            if resolved_summary is None:
+                continue
+            attempt_summary = resolved_summary
+            row_error_message = resolved_summary["primary_error_message"] or str(task.error_message or "")
+        else:
+            row_error_message = str(task.error_message or "")
+            normalized_message = _normalize_error_message_for_analytics(row_error_message)
+            row_error_category = _classify_error_message_for_analytics(normalized_message)
+            if error_category and row_error_category != error_category:
+                continue
+        items.append({
+            "task_id": task.business_id or str(task.id),
+            "user_id": user_external_id(user),
+            "username": user.username or "",
+            "avatar_url": user.avatar_url or "",
+            "task_type": _video_task_type_for_task(task),
+            "model": task.model or "",
+            "source": task.source or "web",
+            "mode": task.generation_mode or "text_to_video",
+            "prompt": task.prompt or "",
+            "status": task.status or "failed",
+            "error_message": row_error_message or task.error_message or "",
+            "credit_cost": int(task.credit_cost or 0),
+            "credit_refunded": bool(is_video_task_credit_refunded(db, task)) if task.id else False,
+            "used_fallback_api": bool(task.used_fallback_api),
+            "primary_api_config_name": attempt_summary["primary_api_config_name"],
+            "primary_http_status": attempt_summary["primary_http_status"],
+            "fallback_api_config_name": attempt_summary["fallback_api_config_name"],
+            "fallback_status": attempt_summary["fallback_status"],
+            "fallback_error_message": attempt_summary["fallback_error_message"],
+            "created_at": task.created_at,
+        })
+
+    total = len(items)
+    start_index = max(page - 1, 0) * page_size
+    return {"total": total, "items": items[start_index:start_index + page_size]}
+
+
 def get_error_tasks(
     db: Session,
     *,
+    task_kind: str = ERROR_ANALYTICS_TASK_KIND_IMAGE,
     page: int = 1,
     page_size: int = 20,
     start_date: datetime | None = None,
@@ -2248,6 +2753,17 @@ def get_error_tasks(
     error_category: str | None = None,
     used_fallback_api: bool | None = None,
 ) -> dict:
+    if task_kind == ERROR_ANALYTICS_TASK_KIND_VIDEO:
+        return _get_video_error_tasks(
+            db,
+            page=page,
+            page_size=page_size,
+            start_date=start_date,
+            end_date=end_date,
+            model=model,
+            error_category=error_category,
+            used_fallback_api=used_fallback_api,
+        )
     if used_fallback_api is True:
         query = (
             db.query(Task, User)

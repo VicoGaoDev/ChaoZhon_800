@@ -22,6 +22,7 @@ from app.schemas.external_api_config import (
     ExternalApiSceneBindingUpdate,
     GenerationModelOptionOut,
     RenderedExternalApiConfig,
+    RenderedPollExternalApiConfig,
     TaskSceneConfigOut,
     normalize_estimated_seconds,
 )
@@ -1054,6 +1055,20 @@ def render_config(config: ExternalApiConfig, variables: dict[str, Any]) -> Rende
     )
 
 
+def render_poll_config(config, variables: dict[str, Any]) -> RenderedPollExternalApiConfig:
+    headers_template = _load_json(config.poll_headers_json or "{}", "轮询 Header JSON")
+    payload_template = _load_json(config.poll_payload_json or "{}", "轮询请求 JSON")
+    rendered_request_url = _render_string((config.poll_url or "").strip(), variables)
+    rendered_headers = _render_json_template(headers_template, variables)
+    rendered_payload = _render_json_template(payload_template, variables)
+    return RenderedPollExternalApiConfig(
+        request_url=str(rendered_request_url or "").strip(),
+        method=((config.poll_method or "GET").strip().upper() or "GET"),
+        headers=_normalize_headers(rendered_headers),
+        payload=rendered_payload,
+    )
+
+
 def _detect_image_mime(data: bytes, fallback: str = "image/png") -> str:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -1170,6 +1185,22 @@ def parse_http_statuses_json(raw: str | None) -> list[int]:
     return normalized
 
 
+def parse_string_list_json(raw: str | None) -> list[str]:
+    candidate = (raw or "").strip() or "[]"
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    normalized: list[str] = []
+    for item in parsed:
+        cleaned = str(item or "").strip()
+        if cleaned:
+            normalized.append(cleaned)
+    return normalized
+
+
 def split_response_path(field_path: str) -> list[str]:
     normalized = re.sub(r"\[(\d+)\]", r".\1", (field_path or "").strip()).strip(".")
     return [segment for segment in normalized.split(".") if segment]
@@ -1230,6 +1261,23 @@ def build_external_request_kwargs(rendered: RenderedExternalApiConfig) -> dict[s
         "headers": headers,
         "data": data,
         "files": files,
+    }
+
+
+def build_external_poll_request_kwargs(rendered: RenderedPollExternalApiConfig) -> dict[str, Any]:
+    method = (rendered.method or "GET").strip().upper()
+    if method == "GET":
+        if isinstance(rendered.payload, dict):
+            return {
+                "headers": rendered.headers,
+                "params": rendered.payload,
+            }
+        return {
+            "headers": rendered.headers,
+        }
+    return {
+        "headers": rendered.headers,
+        "json": rendered.payload,
     }
 
 

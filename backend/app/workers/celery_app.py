@@ -34,3 +34,6 @@ celery_app.conf.update(
 )
 
 celery_app.autodiscover_tasks(["app.workers"])
+
+from app.workers import generation as _generation  # noqa: E402,F401
+from app.workers import video_generation as _video_generation  # noqa: E402,F401
