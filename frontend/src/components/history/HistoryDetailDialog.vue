@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { message } from "ant-design-vue";
 import {
   CloseOutlined,
@@ -10,6 +10,11 @@ import {
   PictureOutlined,
   ReloadOutlined,
   RightOutlined,
+  RotateLeftOutlined,
+  RotateRightOutlined,
+  SwapOutlined,
+  ZoomInOutlined,
+  ZoomOutOutlined,
 } from "@ant-design/icons-vue";
 import dayjs from "dayjs";
 import {
@@ -77,6 +82,18 @@ const panelStyle = computed(() => (
 
 const previewVisible = ref(false);
 const previewSrc = ref("");
+const detailOverlayRef = ref<HTMLElement | null>(null);
+const instantPreviewOpen = ref(false);
+const instantPreviewCanvas = shallowRef<HTMLCanvasElement | null>(null);
+const instantPreviewStageRef = ref<HTMLElement | null>(null);
+const instantPreviewScale = ref(1);
+const instantPreviewOffset = ref({ x: 0, y: 0 });
+const instantPreviewRotate = ref(0);
+const instantPreviewFlipX = ref(1);
+const instantPreviewFlipY = ref(1);
+const instantPreviewStageStyle = computed(() => ({
+  transform: `translate3d(${instantPreviewOffset.value.x}px, ${instantPreviewOffset.value.y}px, 0) scale(${instantPreviewFlipX.value * instantPreviewScale.value}, ${instantPreviewFlipY.value * instantPreviewScale.value}) rotate(${instantPreviewRotate.value}deg)`,
+}));
 const requestPreviewActiveKeys = ref<string[]>([]);
 const loadedMediaKeys = ref<Set<string>>(new Set());
 const detailResultImageLoad = useTransientImageLoad();
@@ -264,6 +281,25 @@ function detailMetaList(item: UserHistoryCard): DetailMetaItem[] {
 function updateViewportWidth() {
   if (typeof window === "undefined") return;
   viewportWidth.value = window.innerWidth;
+  fitInstantPreviewCanvas(instantPreviewCanvas.value);
+}
+
+function fitInstantPreviewCanvas(canvas: HTMLCanvasElement | null) {
+  if (!canvas || typeof window === "undefined") return;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const aspect = canvas.width / canvas.height;
+  let width = viewportWidth;
+  let height = width / aspect;
+  if (height > viewportHeight) {
+    height = viewportHeight;
+    width = height * aspect;
+  }
+  canvas.style.display = "block";
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.style.maxWidth = "none";
+  canvas.style.maxHeight = "none";
 }
 
 function closeDialog() {
@@ -288,7 +324,15 @@ function navigateNext() {
 function handleDetailKeydown(event: KeyboardEvent) {
   if (!props.open) return;
   if (event.key === "Escape") {
+    if (instantPreviewOpen.value) {
+      closeInstantPreview();
+      return;
+    }
     closeDialog();
+    return;
+  }
+  if (instantPreviewOpen.value) {
+    event.preventDefault();
     return;
   }
   if (event.key === "ArrowLeft") {
@@ -307,6 +351,7 @@ watch(
   ([open]) => {
     previewVisible.value = false;
     previewSrc.value = "";
+    closeInstantPreview();
     loadedMediaKeys.value = new Set();
     detailResultImageLoad.dispose();
     if (typeof document === "undefined") return;
@@ -544,11 +589,130 @@ function handleEnhancedDetailMediaLoad(event: Event, image: Pick<ImageResult, "i
   scheduleDetailMediaReveal(getDetailEnhancedImageLoadKey(image));
 }
 
+function samePreviewImageUrl(left: string, right: string) {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  try {
+    return new URL(left, window.location.href).href === new URL(right, window.location.href).href;
+  } catch {
+    return false;
+  }
+}
+
+function findLoadedDetailImage(url: string) {
+  const root = detailOverlayRef.value;
+  if (!root) return null;
+  const images = Array.from(root.querySelectorAll("img"));
+  for (let index = images.length - 1; index >= 0; index -= 1) {
+    const img = images[index];
+    if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) continue;
+    const current = img.currentSrc || img.src;
+    if (samePreviewImageUrl(current, url) || samePreviewImageUrl(img.getAttribute("src") || "", url)) {
+      return img;
+    }
+  }
+  return null;
+}
+
+function snapshotLoadedImage(img: HTMLImageElement) {
+  const maxEdge = 8192;
+  const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+  const width = Math.max(1, Math.round(img.naturalWidth * scale));
+  const height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  try {
+    context.drawImage(img, 0, 0, width, height);
+  } catch {
+    return null;
+  }
+  fitInstantPreviewCanvas(canvas);
+  return canvas;
+}
+
+function resetInstantPreviewTransform() {
+  instantPreviewScale.value = 1;
+  instantPreviewOffset.value = { x: 0, y: 0 };
+  instantPreviewRotate.value = 0;
+  instantPreviewFlipX.value = 1;
+  instantPreviewFlipY.value = 1;
+}
+
+function closeInstantPreview() {
+  instantPreviewOpen.value = false;
+  instantPreviewCanvas.value = null;
+  resetInstantPreviewTransform();
+}
+
 function openPreview(url: string) {
   if (!url) return;
+  const loaded = findLoadedDetailImage(url);
+  const canvas = loaded ? snapshotLoadedImage(loaded) : null;
+  if (canvas) {
+    previewVisible.value = false;
+    instantPreviewCanvas.value = canvas;
+    resetInstantPreviewTransform();
+    instantPreviewOpen.value = true;
+    return;
+  }
+  closeInstantPreview();
   previewSrc.value = url;
   previewVisible.value = true;
 }
+
+function zoomInstantPreview(delta: number) {
+  const next = instantPreviewScale.value + delta;
+  instantPreviewScale.value = Math.min(50, Math.max(1, next));
+  instantPreviewOffset.value = { x: 0, y: 0 };
+}
+
+function handleInstantPreviewWheel(event: WheelEvent) {
+  if (event.deltaY < 0) {
+    instantPreviewScale.value = Math.min(50, instantPreviewScale.value + 0.5);
+    return;
+  }
+  if (instantPreviewScale.value > 1) {
+    instantPreviewScale.value = Math.max(1, instantPreviewScale.value - 0.5);
+  }
+}
+
+function handleInstantPreviewDoubleClick() {
+  instantPreviewScale.value = 1;
+  instantPreviewOffset.value = { x: 0, y: 0 };
+}
+
+function handleInstantPreviewPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  const origin = { ...instantPreviewOffset.value };
+  const target = event.currentTarget as HTMLElement;
+  target.setPointerCapture(event.pointerId);
+  const move = (ev: PointerEvent) => {
+    instantPreviewOffset.value = {
+      x: origin.x + ev.clientX - startX,
+      y: origin.y + ev.clientY - startY,
+    };
+  };
+  const up = () => {
+    target.removeEventListener("pointermove", move);
+    target.removeEventListener("pointerup", up);
+  };
+  target.addEventListener("pointermove", move);
+  target.addEventListener("pointerup", up);
+}
+
+watch(instantPreviewOpen, async (open) => {
+  if (!open) return;
+  await nextTick();
+  const stage = instantPreviewStageRef.value;
+  const canvas = instantPreviewCanvas.value;
+  if (!stage || !canvas) return;
+  stage.replaceChildren(canvas);
+});
 
 function handleDetailResultImageError(item: UserHistoryCard, image: Pick<ImageResult, "id" | "thumb_url" | "image_url" | "preview_url" | "status" | "image_size_bytes">) {
   if (image.status !== "success" || isHistoryItemExpired(item)) return;
@@ -617,6 +781,7 @@ function handleDownload(item: UserHistoryCard) {
   <Teleport to="body">
     <div
       v-if="open"
+      ref="detailOverlayRef"
       class="history-task-detail-overlay"
       :class="{ 'is-side-nav-offset': reserveSideNav }"
       :style="panelStyle"
@@ -978,6 +1143,59 @@ function handleDownload(item: UserHistoryCard) {
       :preview="{ visible: previewVisible, onVisibleChange: (v: boolean) => (previewVisible = v) }"
     />
   </div>
+  <Teleport to="body">
+    <div
+      v-if="instantPreviewOpen"
+      class="detail-instant-preview"
+      @click.self="closeInstantPreview"
+    >
+      <ul class="detail-instant-preview-operations" @click.stop>
+        <li>
+          <button type="button" aria-label="关闭" @click="closeInstantPreview">
+            <CloseOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="放大" @click="zoomInstantPreview(1)">
+            <ZoomInOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="缩小" :disabled="instantPreviewScale <= 1" @click="zoomInstantPreview(-1)">
+            <ZoomOutOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="向右旋转" @click="instantPreviewRotate += 90">
+            <RotateRightOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="向左旋转" @click="instantPreviewRotate -= 90">
+            <RotateLeftOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="左右翻转" @click="instantPreviewFlipX = -instantPreviewFlipX">
+            <SwapOutlined />
+          </button>
+        </li>
+        <li>
+          <button type="button" aria-label="上下翻转" @click="instantPreviewFlipY = -instantPreviewFlipY">
+            <SwapOutlined :rotate="90" />
+          </button>
+        </li>
+      </ul>
+      <div
+        ref="instantPreviewStageRef"
+        class="detail-instant-preview-stage"
+        :style="instantPreviewStageStyle"
+        @wheel.prevent="handleInstantPreviewWheel"
+        @dblclick.stop="handleInstantPreviewDoubleClick"
+        @pointerdown="handleInstantPreviewPointerDown"
+      />
+    </div>
+  </Teleport>
 </template>
 
 <style scoped lang="scss">
@@ -1780,5 +1998,62 @@ function handleDownload(item: UserHistoryCard) {
   .detail-right {
     overflow: visible;
   }
+}
+
+.detail-instant-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.detail-instant-preview-operations {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: rgba(0, 0, 0, 0.1);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 12px;
+    padding: 12px;
+    border: 0;
+    background: transparent;
+    color: #fff;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover {
+      background: rgba(0, 0, 0, 0.2);
+    }
+
+    &:disabled {
+      color: rgba(255, 255, 255, 0.25);
+      pointer-events: none;
+    }
+  }
+
+  li:last-child button {
+    margin-left: 0;
+  }
+}
+
+.detail-instant-preview-stage {
+  transform-origin: center center;
+  cursor: grab;
 }
 </style>
