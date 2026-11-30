@@ -144,10 +144,11 @@ export function uploadReferenceImage(
   file: File,
   purpose: UploadPurpose = "ref",
   onProgress?: (percent: number) => void,
+  preserveOriginal = false,
 ): Promise<{ url: string; key: string }> {
   return new Promise(async (resolve, reject) => {
     try {
-      const uploadFile = await prepareUploadFile(file);
+      const uploadFile = preserveOriginal ? file : await prepareUploadFile(file);
       const credential = await getUploadCredential(uploadFile, purpose);
       const cos = await createCosClient(credential);
 

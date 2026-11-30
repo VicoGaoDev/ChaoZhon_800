@@ -52,10 +52,13 @@ import {
   exceedsRealtimeImagePreviewLimit,
   getDisplayImageUrl,
   getDownloadUrl,
+  getPreviewImageSrc,
   getPreviewImageUrl,
+  getZoomImageSrc,
   LARGE_IMAGE_PREVIEW_NOTICE,
   resolveImageUrl,
   resolvePreviewImageUrl,
+  toOriginalImageUrl,
 } from "@/api/images";
 import { reversePrompt } from "@/api/promptReverse";
 import { optimizePrompt } from "@/api/promptOptimize";
@@ -1743,8 +1746,19 @@ function syncReferenceItems(urls: string[]) {
   }));
 }
 
+function getReferenceThumbUrl(item: UploadPreviewItem) {
+  const localUrl = item.localUrl || "";
+  if (localUrl.startsWith("blob:") || localUrl.startsWith("data:")) return localUrl;
+  if (item.remoteUrl && localUrl && localUrl !== item.remoteUrl) {
+    return resolveImageUrl(localUrl);
+  }
+  return getZoomImageSrc(item.remoteUrl || localUrl);
+}
+
 function getReferencePreviewUrl(item: UploadPreviewItem) {
-  return resolveImageUrl(item.localUrl || item.remoteUrl);
+  const source = item.remoteUrl || item.localUrl;
+  if (!source || source.startsWith("blob:") || source.startsWith("data:")) return source;
+  return getPreviewImageSrc(toOriginalImageUrl(source));
 }
 
 function updateReferenceItem(id: string, patch: Partial<UploadPreviewItem>) {
@@ -2008,22 +2022,18 @@ async function uploadReferenceFiles(files: File[]) {
       continue;
     }
 
-    const objectUrl = URL.createObjectURL(file);
     const item: UploadPreviewItem = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      localUrl: objectUrl,
+      localUrl: "",
       remoteUrl: "",
       status: "uploading",
-      objectUrl,
       fileName: file.name,
     };
     referenceItems.value.push(item);
 
     try {
-      const res = await uploadReferenceImage(file, "ref");
-      revokeObjectUrl(objectUrl);
+      const res = await uploadReferenceImage(file, "ref", undefined, true);
       updateReferenceItem(item.id, {
-        objectUrl: undefined,
         localUrl: res.url,
         remoteUrl: res.url,
         status: "success",
@@ -2031,7 +2041,7 @@ async function uploadReferenceFiles(files: File[]) {
       uploadedCount += 1;
       if (shouldAutoDetectFirstReference) {
         shouldAutoDetectFirstReference = false;
-        void maybeAutoDetectAspectRatioFromFirstReference(file);
+        void maybeAutoDetectAspectRatioFromFirstReference(getZoomImageSrc(res.url));
       }
     } catch {
       updateReferenceItem(item.id, { status: "failed" });
@@ -4051,7 +4061,13 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                     @pointerdown="handleReferenceThumbPointerDown($event, idx)"
                     @click="handleReferenceThumbClick(item)"
                   >
-                    <img :src="getReferencePreviewUrl(item)" alt="参考图" draggable="false" />
+                    <img
+                      v-if="getReferenceThumbUrl(item)"
+                      :src="getReferenceThumbUrl(item)"
+                      alt="参考图"
+                      decoding="async"
+                      draggable="false"
+                    />
                     <div v-if="item.status !== 'success'" class="upload-thumb-mask" :class="{ error: item.status === 'failed' }">
                       <a-spin
                         v-if="item.status === 'uploading'"

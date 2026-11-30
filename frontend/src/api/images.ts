@@ -1,7 +1,8 @@
 import client from "./client";
 import type { ImageResult } from "@/types";
 
-const WEBP_PREVIEW_RULE = "imageMogr2/format/webp";
+const WEBP_PREVIEW_RULE = "imageMogr2/format/webp/quality/60";
+const AVATAR_WEBP_RULE = "imageMogr2/format/webp";
 export const REALTIME_IMAGE_PREVIEW_LIMIT_BYTES = 32 * 1024 * 1024;
 export const LARGE_IMAGE_PREVIEW_NOTICE = "原图体积较大，暂不支持实时预览，请下载原图查看完整内容";
 
@@ -27,6 +28,7 @@ export function toOriginalImageUrl(imageUrl?: string): string {
   if (!resolved || resolved.startsWith("data:") || resolved.startsWith("blob:")) return resolved;
   const [withoutHash, hash = ""] = resolved.split("#");
   const [base, query = ""] = withoutHash.split("?");
+  const cleanedBase = base.replace(/\/Zoom$/i, "");
   const kept = query
     .split("&")
     .map((part) => part.trim())
@@ -35,12 +37,29 @@ export function toOriginalImageUrl(imageUrl?: string): string {
       const key = decodeURIComponent(part.split("=")[0] || "");
       return !key.startsWith("imageMogr2") && !key.startsWith("imageView2");
     });
-  const next = kept.length ? `${base}?${kept.join("&")}` : base;
+  const next = kept.length ? `${cleanedBase}?${kept.join("&")}` : cleanedBase;
   return hash ? `${next}#${hash}` : next;
 }
 
 export function getPreviewImageSrc(imageUrl?: string): string {
   return resolvePreviewImageUrl(imageUrl);
+}
+
+export function getZoomImageSrc(imageUrl?: string): string {
+  const original = toOriginalImageUrl(imageUrl || "");
+  if (!original || original.startsWith("data:") || original.startsWith("blob:")) return original;
+  return appendZoomStyle(original);
+}
+
+function appendZoomStyle(url: string): string {
+  const [withoutHash, hash = ""] = url.split("#");
+  const [base, query = ""] = withoutHash.split("?");
+  const cleanedBase = base.replace(/\/+$/, "");
+  if (!cleanedBase || /\/Zoom$/i.test(cleanedBase)) {
+    return url;
+  }
+  const next = query ? `${cleanedBase}/Zoom?${query}` : `${cleanedBase}/Zoom`;
+  return hash ? `${next}#${hash}` : next;
 }
 
 export function getAvatarImageSrc(imageUrl?: string): string {
@@ -49,21 +68,27 @@ export function getAvatarImageSrc(imageUrl?: string): string {
   if (raw.startsWith("/uploads/") || raw.startsWith("uploads/")) return "";
   const original = toOriginalImageUrl(raw);
   if (!original || !/^https?:\/\//i.test(original)) return "";
-  return resolvePreviewImageUrl(original);
+  return appendWebpRule(original, AVATAR_WEBP_RULE);
 }
 
-export function resolvePreviewImageUrl(imageUrl?: string): string {
-  const resolvedUrl = resolveImageUrl(imageUrl);
+function appendWebpRule(resolvedUrl: string, rule: string): string {
   if (!resolvedUrl || resolvedUrl.startsWith("data:") || resolvedUrl.startsWith("blob:")) {
     return resolvedUrl;
   }
-  if (resolvedUrl.includes(WEBP_PREVIEW_RULE)) {
+  if (resolvedUrl.includes(rule)) {
     return resolvedUrl;
+  }
+  if (rule === WEBP_PREVIEW_RULE && resolvedUrl.includes(AVATAR_WEBP_RULE)) {
+    return resolvedUrl.replace(AVATAR_WEBP_RULE, WEBP_PREVIEW_RULE);
   }
 
   const [urlWithoutHash, hash = ""] = resolvedUrl.split("#", 2);
   const separator = urlWithoutHash.includes("?") ? "&" : "?";
-  return `${urlWithoutHash}${separator}${WEBP_PREVIEW_RULE}${hash ? `#${hash}` : ""}`;
+  return `${urlWithoutHash}${separator}${rule}${hash ? `#${hash}` : ""}`;
+}
+
+export function resolvePreviewImageUrl(imageUrl?: string): string {
+  return appendWebpRule(resolveImageUrl(imageUrl), WEBP_PREVIEW_RULE);
 }
 
 export function exceedsRealtimeImagePreviewLimit(imageSizeBytes?: number | null): boolean {
