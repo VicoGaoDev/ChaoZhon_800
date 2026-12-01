@@ -157,6 +157,7 @@ const CANVAS_BACKGROUND_STORAGE_KEY = "banana-canvas-background";
 const failedResultAsset = withBaseUrl("failed-result.svg");
 const generateEmptyStateAsset = withBaseUrl("generate-task-card-minimal-a.svg");
 const neutralIndicatorStyle = { fontSize: "24px", color: "var(--text-secondary)" };
+const referenceUploadIndicator = h(LoadingOutlined, { style: { fontSize: "18px", color: "#fff" }, spin: true });
 
 const route = useRoute();
 const router = useRouter();
@@ -279,6 +280,7 @@ const assetCategoryNameValue = ref("");
 const canvasReferenceSelectMode = ref(false);
 const referenceDragActive = ref(false);
 const referenceDragCounter = ref(0);
+const referenceFilePickerOpen = ref(false);
 const referenceItems = ref<ReferenceItem[]>([]);
 const nodeToolbarSuppressed = ref(false);
 const referenceInputRef = ref<HTMLInputElement | null>(null);
@@ -456,11 +458,11 @@ const canGenerate = computed(() => !canvasReadOnly.value && !!selectedCanvasProj
 const promptPlaceholder = computed(() => {
   if (isVideoTaskKind.value) {
     return isImageToVideoMode.value
-      ? "描述参考画面的主体动作、镜头运动、转场方式和最终视频氛围..."
+      ? "描述参考画面的主体动作、镜头运动和视频氛围，支持粘贴或拖拽上传..."
       : "描述您想要生成的视频内容、镜头运动、主体动作和场景氛围...";
   }
   return isImageEditMode.value
-    ? "描述你希望如何编辑这张图片..."
+    ? "描述你希望如何编辑这张图片，支持粘贴或拖拽上传..."
     : "描述你想生成的画面内容...";
 });
 const taskCountOptions = computed(() => Array.from({ length: isVideoTaskKind.value ? 4 : 8 }, (_, index) => index + 1));
@@ -905,8 +907,12 @@ function nodeRectsOverlap(
   );
 }
 
-function findNonOverlappingNodePosition(preferred: { x: number; y: number }, size: { width: number; height: number }) {
-  const occupiedRects = nodes.value.map((node) => ({
+function findNonOverlappingNodePosition(
+  preferred: { x: number; y: number },
+  size: { width: number; height: number },
+  ignoredNodeIds?: Set<number>,
+) {
+  const occupiedRects = nodes.value.filter((node) => !ignoredNodeIds?.has(node.id)).map((node) => ({
     x: Number(node.x || 0),
     y: Number(node.y || 0),
     width: Number(node.width || DEFAULT_NODE_WIDTH),
@@ -1425,7 +1431,9 @@ function restoreNodePositions(nodeOrigins: Array<{ id: number; x: number; y: num
 }
 
 async function persistMovedSelectionNodes(projectId: string, movedNodes: CanvasNode[]) {
-  const updatedNodes = await updateCanvasNodesBatch(projectId, movedNodes.map((node) => ({ id: node.id, x: node.x, y: node.y })));
+  const persistedNodes = movedNodes.filter((node) => node.id >= 0);
+  if (!persistedNodes.length) return;
+  const updatedNodes = await updateCanvasNodesBatch(projectId, persistedNodes.map((node) => ({ id: node.id, x: node.x, y: node.y })));
   nodes.value = nodes.value.map((node) => updatedNodes.nodes.find((item) => item.id === node.id) || node);
 }
 
@@ -1770,7 +1778,7 @@ function handleStagePointerDown(event: PointerEvent) {
   closeCanvasContextMenu();
   closeNodeContextMenu();
   composerPopover.value = null;
-  if (!generatePanelCollapsed.value && !hasComposerDraftContent.value) {
+  if (!generatePanelCollapsed.value && !hasComposerDraftContent.value && !referenceFilePickerOpen.value) {
     collapseGeneratePanel();
   }
   if (canvasInteractionMode.value === "select") {
@@ -1993,7 +2001,7 @@ function handleStagePointerUp(event: PointerEvent) {
     if (node && state.moved) {
       suppressedNodeClick = { nodeId: node.id, time: Date.now() };
     }
-    if (node && projectId && !canvasReadOnly.value && state.moved) {
+    if (node && projectId && !canvasReadOnly.value && state.moved && node.id >= 0) {
       const targetGroup = getGroupDropTarget([node]);
       if (targetGroup && node.group_id !== targetGroup.id) {
         openAssignNodesToGroupDialog(projectId, targetGroup, [node], [{
@@ -2022,7 +2030,7 @@ function handleStagePointerUp(event: PointerEvent) {
     resizeState = null;
     highlightedGroupId.value = null;
     const projectId = selectedCanvasProjectId.value;
-    if (node && projectId && !canvasReadOnly.value) {
+    if (node && projectId && !canvasReadOnly.value && node.id >= 0) {
       void updateCanvasNode(projectId, node.id, { width: node.width, height: node.height }).catch(() => {
         message.error("保存节点尺寸失败");
       });
@@ -2367,7 +2375,14 @@ function handleRenameCanvas(canvas: UserCanvasSummary) {
 function triggerReferenceUpload() {
   uploadMenuOpen.value = false;
   canvasReferenceSelectMode.value = false;
+  referenceFilePickerOpen.value = true;
   referenceInputRef.value?.click();
+}
+
+function handleReferenceFilePickerFocusReturn() {
+  window.setTimeout(() => {
+    referenceFilePickerOpen.value = false;
+  }, 300);
 }
 
 function toggleReferenceUploadMenu(anchor: UploadMenuAnchor) {
@@ -2594,12 +2609,31 @@ async function handleReferenceChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files || []);
   input.value = "";
+  referenceFilePickerOpen.value = false;
+  if (generatePanelCollapsed.value) expandGeneratePanel();
   await processReferenceFiles(files);
 }
 
 function isReferenceImageFile(file: File) {
   if (file.type.startsWith("image/")) return true;
   return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
+}
+
+function createUploadingReference(file: File): ReferenceItem {
+  const objectUrl = URL.createObjectURL(file);
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    localUrl: objectUrl,
+    remoteUrl: "",
+    status: "uploading",
+    objectUrl,
+  };
+}
+
+function removeReferenceItems(items: ReferenceItem[]) {
+  const ids = new Set(items.map((item) => item.id));
+  items.forEach((item) => revokeObjectUrl(item.objectUrl));
+  referenceItems.value = referenceItems.value.filter((item) => !ids.has(item.id));
 }
 
 async function processReferenceFiles(files: File[]) {
@@ -2614,41 +2648,69 @@ async function processReferenceFiles(files: File[]) {
     return;
   }
 
-  const quota = await getUserAssetStats();
-  if (quota.remaining <= 0) {
-    message.warning(getAssetQuotaFullMessage(quota));
-    return;
-  }
-
   const referenceLimitedFiles = imageFiles.slice(0, referenceSlotsRemaining.value);
-  const acceptedFiles = referenceLimitedFiles.slice(0, quota.remaining);
   const skippedDueToModel = imageFiles.length - referenceLimitedFiles.length;
-  const skippedDueToQuota = referenceLimitedFiles.length - acceptedFiles.length;
-
   if (skippedDueToModel > 0) {
     message.warning(`当前模型最多支持 ${maxReferenceImages.value} 张参考图，已自动截断`);
   }
-  if (skippedDueToQuota > 0) {
-    message.warning(getAssetQuotaTruncatedMessage(acceptedFiles.length, quota.remaining));
-  }
-  if (!acceptedFiles.length) return;
 
-  for (const file of acceptedFiles) {
-    await uploadReference(file);
+  const oversizedFiles = referenceLimitedFiles.filter((file) => isImageUploadTooLarge(file));
+  const uploadableFiles = referenceLimitedFiles.filter((file) => !isImageUploadTooLarge(file));
+  if (oversizedFiles.length) {
+    message.warning(oversizedFiles.length === 1
+      ? `${oversizedFiles[0].name} 超过 ${MAX_IMAGE_UPLOAD_SIZE_TEXT}，已跳过`
+      : `${oversizedFiles.length} 张图片超过 ${MAX_IMAGE_UPLOAD_SIZE_TEXT}，已跳过`);
   }
+  if (!uploadableFiles.length) return;
+
+  const pendingItems = uploadableFiles.map((file) => ({ file, item: createUploadingReference(file) }));
+  referenceItems.value = [...referenceItems.value, ...pendingItems.map((entry) => entry.item)];
+  await nextTick();
+
+  let acceptedItems = pendingItems;
+  try {
+    const quota = await getUserAssetStats();
+    if (quota.remaining <= 0) {
+      removeReferenceItems(pendingItems.map((entry) => entry.item));
+      message.warning(getAssetQuotaFullMessage(quota));
+      return;
+    }
+    if (pendingItems.length > quota.remaining) {
+      const rejected = pendingItems.slice(quota.remaining);
+      acceptedItems = pendingItems.slice(0, quota.remaining);
+      removeReferenceItems(rejected.map((entry) => entry.item));
+      message.warning(getAssetQuotaTruncatedMessage(acceptedItems.length, quota.remaining));
+    }
+  } catch {
+    // 额度查询失败时仍继续上传，由上传接口返回具体错误。
+  }
+
+  await Promise.all(acceptedItems.map((entry) => uploadReferenceItem(entry.item, entry.file)));
+}
+
+function isReferenceFileDragEvent(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types || []).includes("Files");
 }
 
 function handleReferenceDragEnter(event: DragEvent) {
+  if (!isReferenceFileDragEvent(event)) return;
   event.preventDefault();
+  event.stopPropagation();
   referenceDragCounter.value += 1;
   referenceDragActive.value = true;
 }
 
 function handleReferenceDragOver(event: DragEvent) {
+  if (!isReferenceFileDragEvent(event)) return;
   event.preventDefault();
+  event.stopPropagation();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
 }
 
-function handleReferenceDragLeave() {
+function handleReferenceDragLeave(event: DragEvent) {
+  if (!isReferenceFileDragEvent(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
   referenceDragCounter.value = Math.max(0, referenceDragCounter.value - 1);
   if (referenceDragCounter.value === 0) {
     referenceDragActive.value = false;
@@ -2656,30 +2718,75 @@ function handleReferenceDragLeave() {
 }
 
 async function handleReferenceDrop(event: DragEvent) {
+  if (!isReferenceFileDragEvent(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
   referenceDragCounter.value = 0;
   referenceDragActive.value = false;
   const files = Array.from(event.dataTransfer?.files || []);
+  await acceptPastedOrDroppedReferences(files);
+}
+
+function getClipboardImageFiles(event: ClipboardEvent) {
+  const clipboardItems = Array.from(event.clipboardData?.items || []);
+  const itemFiles = clipboardItems
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => !!file && isReferenceImageFile(file));
+  if (itemFiles.length) return itemFiles;
+  return Array.from(event.clipboardData?.files || []).filter((file) => isReferenceImageFile(file));
+}
+
+function shouldIgnoreReferencePaste(event: ClipboardEvent) {
+  if (
+    assetPickerOpen.value
+    || saveToAssetDialogOpen.value
+    || assetCategoryNameDialogOpen.value
+    || feedbackDialogOpen.value
+    || canvasFeedbackOpen.value
+    || detailOpen.value
+    || videoDetailOpen.value
+  ) {
+    return true;
+  }
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest) return false;
+  if (target.closest(".ant-modal, .ant-drawer, .ant-select-dropdown, .ant-image-preview, .canvas-node")) return true;
+  const editable = target.closest("input, textarea, select, [contenteditable='true']");
+  return !!editable && !editable.closest(".canvas-composer-shell");
+}
+
+async function acceptPastedOrDroppedReferences(files: File[]) {
+  if (!files.length) return;
+  if (canvasReadOnly.value) {
+    message.warning("只读模式下不能上传参考图");
+    return;
+  }
+  if (!currentModeSupportsReferences.value) {
+    if (isVideoTaskKind.value) switchCanvasVideoMode("imageToVideo");
+    else switchCanvasMode("imageEdit");
+  }
+  if (generatePanelCollapsed.value) expandGeneratePanel();
   await processReferenceFiles(files);
 }
 
-async function uploadReference(file: File) {
-  if (isImageUploadTooLarge(file)) {
-    message.warning(`${file.name} 超过 ${MAX_IMAGE_UPLOAD_SIZE_TEXT}，已跳过`);
-    return;
-  }
+async function handleReferencePaste(event: ClipboardEvent) {
+  if (shouldIgnoreReferencePaste(event)) return;
+  const files = getClipboardImageFiles(event);
+  if (!files.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  await acceptPastedOrDroppedReferences(files);
+}
 
-  const objectUrl = URL.createObjectURL(file);
-  const item: ReferenceItem = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    localUrl: objectUrl,
-    remoteUrl: "",
-    status: "uploading",
-    objectUrl,
-  };
-  referenceItems.value = [...referenceItems.value, item];
+async function uploadReferenceItem(item: ReferenceItem, file: File) {
   try {
     const res = await uploadUserAssetFile(file);
-    revokeObjectUrl(objectUrl);
+    if (!referenceItems.value.some((current) => current.id === item.id)) {
+      revokeObjectUrl(item.objectUrl);
+      return;
+    }
+    revokeObjectUrl(item.objectUrl);
     referenceItems.value = referenceItems.value.map((current) => current.id === item.id ? {
       ...current,
       localUrl: res.asset.thumb_url || res.asset.image_url,
@@ -2688,6 +2795,7 @@ async function uploadReference(file: File) {
       objectUrl: undefined,
     } : current);
   } catch (err: any) {
+    if (!referenceItems.value.some((current) => current.id === item.id)) return;
     referenceItems.value = referenceItems.value.map((current) => current.id === item.id ? { ...current, status: "failed" } : current);
     const quotaMessage = resolveAssetQuotaErrorMessage(err);
     if (quotaMessage) {
@@ -3953,22 +4061,33 @@ async function createImageNodesFromAssets(assets: UserAsset[], anchor?: { x: num
 }
 
 function handleCanvasAssetDragOver(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes(USER_ASSET_DRAG_MIME)) return;
+  const types = Array.from(event.dataTransfer?.types || []);
+  if (!types.includes(USER_ASSET_DRAG_MIME) && !types.includes("Files")) return;
   event.preventDefault();
-  event.dataTransfer.dropEffect = "copy";
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
 }
 
 async function handleCanvasAssetDrop(event: DragEvent) {
   const asset = decodeDraggedUserAsset(event.dataTransfer?.getData(USER_ASSET_DRAG_MIME));
-  if (!asset) return;
-  event.preventDefault();
-  const worldPoint = screenToWorld(event.clientX, event.clientY);
-  try {
-    await createImageNodeFromAsset(asset, worldPoint);
-    message.success("素材已插入画布");
-  } catch (err: any) {
-    message.error(err?.response?.data?.detail || "插入素材失败");
+  if (asset) {
+    event.preventDefault();
+    const worldPoint = screenToWorld(event.clientX, event.clientY);
+    try {
+      await createImageNodeFromAsset(asset, worldPoint);
+      message.success("素材已插入画布");
+    } catch (err: any) {
+      message.error(err?.response?.data?.detail || "插入素材失败");
+    }
+    return;
   }
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  const files = Array.from(event.dataTransfer.files || []).filter(isReferenceImageFile);
+  if (!files.length) {
+    message.warning("请上传图片文件");
+    return;
+  }
+  await uploadFreeImageFiles(files, screenToWorld(event.clientX, event.clientY));
 }
 
 async function handleFreeImageUpload(event: Event) {
@@ -3977,10 +4096,6 @@ async function handleFreeImageUpload(event: Event) {
   input.value = "";
   const anchorPoint = pendingFreeImageAnchor.value;
   pendingFreeImageAnchor.value = null;
-  if (canvasReadOnly.value) {
-    message.warning("只读模式下不能上传图片节点");
-    return;
-  }
   if (!files.length) return;
   const imageFiles = files.filter(isReferenceImageFile);
   if (!imageFiles.length) {
@@ -3990,100 +4105,142 @@ async function handleFreeImageUpload(event: Event) {
   if (imageFiles.length < files.length) {
     message.warning("已跳过非图片文件");
   }
+  await uploadFreeImageFiles(imageFiles, anchorPoint);
+}
+
+async function uploadFreeImageFiles(imageFiles: File[], anchorPoint?: { x: number; y: number } | null) {
+  if (canvasReadOnly.value) {
+    message.warning("只读模式下不能上传图片节点");
+    return;
+  }
   const projectId = selectedCanvasProjectId.value;
-  if (!projectId) return;
-  const center = anchorPoint || getViewportCenter();
+  if (!projectId || !imageFiles.length) return;
   const nodeWidth = 320;
   const nodeGap = 34;
+  const defaultHeight = 240;
   const columns = Math.min(4, imageFiles.length);
-  try {
-    const items = await Promise.all(imageFiles.map(async (file) => {
-      const dimensions = await readImageDimensions(file);
-      return {
-        file,
-        width: nodeWidth,
-        height: Math.min(1600, Math.max(120, Math.round((nodeWidth * dimensions.height) / dimensions.width))),
-      };
-    }));
-    const rowHeights = items.reduce<number[]>((rows, item, index) => {
-      const row = Math.floor(index / columns);
-      rows[row] = Math.max(rows[row] || 0, item.height);
-      return rows;
-    }, []);
-    const totalWidth = columns * nodeWidth + (columns - 1) * nodeGap;
-    const totalHeight = rowHeights.reduce((sum, height) => sum + height, 0) + Math.max(0, rowHeights.length - 1) * nodeGap;
-    const rowTopOffsets = rowHeights.reduce<number[]>((offsets, height, index) => {
-      offsets[index] = index === 0 ? 0 : offsets[index - 1] + rowHeights[index - 1] + nodeGap;
-      return offsets;
-    }, []);
-    const groupPosition = findNonOverlappingNodePosition(
-      { x: center.x - totalWidth / 2, y: center.y - totalHeight / 2 },
-      { width: totalWidth, height: totalHeight }
-    );
-    const pendingNodes: CanvasWorkbenchNode[] = items.map((item, index) => {
-      const row = Math.floor(index / columns);
-      const column = index % columns;
-      return {
-        id: localCanvasNodeId--,
-        canvas_id: selectedCanvasId.value || 0,
-        task_id: "",
-        node_type: "image",
-        content: "",
-        image_url: "",
-        x: groupPosition.x + column * (nodeWidth + nodeGap),
-        y: groupPosition.y + rowTopOffsets[row] + (rowHeights[row] - item.height) / 2,
-        width: item.width,
-        height: item.height,
-        z_index: Math.max(1, ...nodes.value.map((node) => Number(node.z_index || 0))) + index + 1,
-        uploadStatus: "uploading",
-        localObjectUrl: URL.createObjectURL(item.file),
-      };
-    });
-    nodes.value = [...nodes.value, ...pendingNodes];
-    focusCanvasNode(pendingNodes[0]);
+  const rows = Math.ceil(imageFiles.length / columns);
+  const totalWidth = columns * nodeWidth + (columns - 1) * nodeGap;
+  const totalHeight = rows * defaultHeight + Math.max(0, rows - 1) * nodeGap;
+  const center = anchorPoint || getViewportCenter();
+  const groupPosition = findNonOverlappingNodePosition(
+    { x: center.x - totalWidth / 2, y: center.y - totalHeight / 2 },
+    { width: totalWidth, height: totalHeight },
+  );
+  const baseZ = Math.max(1, ...nodes.value.map((node) => Number(node.z_index || 0)));
+  const pendingNodes: CanvasWorkbenchNode[] = imageFiles.map((file, index) => {
+    const row = Math.floor(index / columns);
+    const column = index % columns;
+    return {
+      id: localCanvasNodeId--,
+      canvas_id: selectedCanvasId.value || 0,
+      task_id: "",
+      node_type: "image",
+      content: "",
+      image_url: "",
+      x: groupPosition.x + column * (nodeWidth + nodeGap),
+      y: groupPosition.y + row * (defaultHeight + nodeGap),
+      width: nodeWidth,
+      height: defaultHeight,
+      z_index: baseZ + index + 1,
+      uploadStatus: "uploading",
+      localObjectUrl: URL.createObjectURL(file),
+    };
+  });
+  const pendingOrigins = new Map(pendingNodes.map((node) => [node.id, { x: node.x, y: node.y, width: node.width, height: node.height }]));
+  nodes.value = [...nodes.value, ...pendingNodes];
+  focusCanvasNode(pendingNodes[0]);
+  await nextTick();
 
-    let successCount = 0;
-    let failedCount = 0;
-    for (const [index, item] of items.entries()) {
-      const pendingNode = pendingNodes[index];
-      try {
-        const uploaded = await uploadReferenceImage(item.file, "canvas_upload");
-        const node = await createCanvasNode(projectId, {
-          node_type: "image",
-          image_url: uploaded.url,
-          x: pendingNode.x,
-          y: pendingNode.y,
-          width: item.width,
-          height: item.height,
-        });
-        const stillVisible = nodes.value.some((current) => current.id === pendingNode.id);
-        if (!stillVisible) {
-          void deleteCanvasNode(projectId, node.id).catch(() => {});
-          revokeObjectUrl(pendingNode.localObjectUrl);
-          continue;
-        }
+  const measuredHeights = await Promise.all(imageFiles.map(async (file) => {
+    try {
+      const dimensions = await readImageDimensions(file);
+      return Math.min(1600, Math.max(120, Math.round((nodeWidth * dimensions.height) / Math.max(1, dimensions.width))));
+    } catch {
+      return defaultHeight;
+    }
+  }));
+  const rowHeights = measuredHeights.reduce<number[]>((rows, height, index) => {
+    const row = Math.floor(index / columns);
+    rows[row] = Math.max(rows[row] || 0, height);
+    return rows;
+  }, []);
+  const fittedWidth = columns * nodeWidth + (columns - 1) * nodeGap;
+  const fittedHeight = rowHeights.reduce((sum, height) => sum + height, 0) + Math.max(0, rowHeights.length - 1) * nodeGap;
+  const rowTopOffsets = rowHeights.reduce<number[]>((offsets, height, index) => {
+    offsets[index] = index === 0 ? 0 : offsets[index - 1] + rowHeights[index - 1] + nodeGap;
+    return offsets;
+  }, []);
+  const fittedPosition = findNonOverlappingNodePosition(
+    { x: center.x - fittedWidth / 2, y: center.y - fittedHeight / 2 },
+    { width: fittedWidth, height: fittedHeight },
+    new Set(pendingNodes.map((node) => node.id)),
+  );
+  nodes.value = nodes.value.map((node) => {
+    const index = pendingNodes.findIndex((item) => item.id === node.id);
+    if (index < 0) return node;
+    const origin = pendingOrigins.get(node.id);
+    const untouched = !!origin && node.x === origin.x && node.y === origin.y && node.width === origin.width && node.height === origin.height;
+    if (!untouched) return node;
+    const row = Math.floor(index / columns);
+    const column = index % columns;
+    return {
+      ...node,
+      x: fittedPosition.x + column * (nodeWidth + nodeGap),
+      y: fittedPosition.y + rowTopOffsets[row] + (rowHeights[row] - measuredHeights[index]) / 2,
+      width: nodeWidth,
+      height: measuredHeights[index],
+    };
+  });
+
+  let successCount = 0;
+  let failedCount = 0;
+  await Promise.all(pendingNodes.map(async (pendingNode, index) => {
+    const file = imageFiles[index];
+    try {
+      if (!nodes.value.some((node) => node.id === pendingNode.id)) {
         revokeObjectUrl(pendingNode.localObjectUrl);
-        nodes.value = nodes.value.map((current) => current.id === pendingNode.id ? node : current);
-        if (selectedNodeId.value === pendingNode.id) selectSingleNode(node);
-        successCount += 1;
-      } catch (err: any) {
-        failedCount += 1;
-        nodes.value = nodes.value.map((current) => current.id === pendingNode.id ? {
-          ...current,
-          uploadStatus: "failed",
-          uploadError: err.response?.data?.detail || "上传失败",
-        } : current);
+        return;
       }
+      const uploaded = await uploadReferenceImage(file, "canvas_upload");
+      const placed = nodes.value.find((node) => node.id === pendingNode.id);
+      if (!placed) {
+        revokeObjectUrl(pendingNode.localObjectUrl);
+        return;
+      }
+      const node = await createCanvasNode(projectId, {
+        node_type: "image",
+        image_url: uploaded.url,
+        x: placed.x,
+        y: placed.y,
+        width: placed.width,
+        height: placed.height,
+      });
+      if (!nodes.value.some((current) => current.id === pendingNode.id)) {
+        void deleteCanvasNode(projectId, node.id).catch(() => {});
+        revokeObjectUrl(pendingNode.localObjectUrl);
+        return;
+      }
+      revokeObjectUrl(pendingNode.localObjectUrl);
+      nodes.value = nodes.value.map((current) => current.id === pendingNode.id ? node : current);
+      if (selectedNodeId.value === pendingNode.id) selectSingleNode(node);
+      successCount += 1;
+    } catch (err: any) {
+      failedCount += 1;
+      if (!nodes.value.some((node) => node.id === pendingNode.id)) return;
+      nodes.value = nodes.value.map((node) => node.id === pendingNode.id ? {
+        ...node,
+        uploadStatus: "failed",
+        uploadError: err?.response?.data?.detail || "上传失败",
+      } : node);
     }
-    if (successCount) {
-      canvases.value = canvases.value.map((item) => item.id === selectedCanvasId.value ? { ...item, node_count: item.node_count + successCount } : item);
-      message.success(successCount > 1 ? `已上传 ${successCount} 张图片节点` : "图片节点已上传");
-    }
-    if (failedCount) {
-      message.warning(`${failedCount} 张图片上传失败`);
-    }
-  } catch (err: any) {
-    message.error(err.response?.data?.detail || "上传图片节点失败");
+  }));
+  if (successCount) {
+    canvases.value = canvases.value.map((item) => item.id === selectedCanvasId.value ? { ...item, node_count: item.node_count + successCount } : item);
+    message.success(successCount > 1 ? `已上传 ${successCount} 张图片节点` : "图片节点已上传");
+  }
+  if (failedCount) {
+    message.warning(`${failedCount} 张图片上传失败`);
   }
 }
 
@@ -4629,6 +4786,8 @@ onMounted(async () => {
   document.addEventListener("pointerdown", handleDocumentPointerDown);
   window.addEventListener("wheel", handleGlobalWheel, { passive: false });
   window.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("paste", handleReferencePaste);
+  window.addEventListener("focus", handleReferenceFilePickerFocusReturn);
   await Promise.all([loadSceneConfig(), loadCanvasList(props.projectId || null)]);
   window.addEventListener("resize", refreshCanvasOnboardingLayout);
   await maybeStartCanvasOnboarding();
@@ -4638,6 +4797,8 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
   window.removeEventListener("wheel", handleGlobalWheel);
   window.removeEventListener("keydown", handleGlobalKeydown);
+  window.removeEventListener("paste", handleReferencePaste);
+  window.removeEventListener("focus", handleReferenceFilePickerFocusReturn);
   window.removeEventListener("resize", refreshCanvasOnboardingLayout);
   stopTaskPolling();
   if (viewportSaveTimer.value) clearTimeout(viewportSaveTimer.value);
@@ -5005,11 +5166,16 @@ onBeforeUnmount(() => {
           'mode-video-text-generate': isVideoTaskKind && canvasVideoMode === 'textGenerate',
           'mode-video-image-generate': isVideoTaskKind && canvasVideoMode === 'imageToVideo',
           'no-mode-transition': composerModeSwitching,
+          'reference-dragover': referenceDragActive,
         }"
         :style="!generatePanelCollapsed ? { '--composer-expanded-height': composerExpandedHeight } : undefined"
         @pointerdown.stop
         @wheel.stop
         @click.stop="generatePanelCollapsed ? expandGeneratePanel() : (composerPopover = null)"
+        @dragenter="handleReferenceDragEnter"
+        @dragover="handleReferenceDragOver"
+        @dragleave="handleReferenceDragLeave"
+        @drop="handleReferenceDrop"
       >
         <Transition name="canvas-composer-content" mode="out-in">
           <div v-if="generatePanelCollapsed" key="collapsed" class="canvas-prompt-collapsed-content">
@@ -5037,16 +5203,13 @@ onBeforeUnmount(() => {
               v-if="currentModeSupportsReferences"
               class="composer-reference-strip"
               :class="{ dragover: referenceDragActive }"
-              @dragenter.stop.prevent="handleReferenceDragEnter"
-              @dragover.stop.prevent="handleReferenceDragOver"
-              @dragleave.stop.prevent="handleReferenceDragLeave"
-              @drop.stop.prevent="handleReferenceDrop"
             >
               <div class="composer-reference-uploader composer-upload-entry">
                 <button
                   type="button"
                   class="composer-reference-placeholder"
                   :disabled="referenceItems.length >= maxReferenceImages"
+                  title="支持粘贴或拖拽上传"
                   @click="toggleReferenceUploadMenu('reference')"
                 >
                   <PictureOutlined />
@@ -5066,9 +5229,15 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </div>
+              <span v-if="!referenceItems.length" class="composer-reference-upload-hint">
+                {{ referenceDragActive ? "松开即可上传" : "支持粘贴或拖拽上传" }}
+              </span>
               <div v-for="item in referenceItems" :key="item.id" class="composer-reference-item">
                 <img :src="item.localUrl" alt="reference" />
-                <span v-if="item.status !== 'success'" class="reference-status">{{ item.status === 'uploading' ? '上传中' : '失败' }}</span>
+                <span v-if="item.status === 'uploading'" class="reference-status reference-status-loading">
+                  <a-spin :indicator="referenceUploadIndicator" />
+                </span>
+                <span v-else-if="item.status === 'failed'" class="reference-status">失败</span>
                 <button type="button" @click="removeReference(item)">
                   <DeleteOutlined />
                 </button>
@@ -6088,6 +6257,13 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
+.canvas-composer-shell.reference-dragover {
+  border-color: color-mix(in srgb, var(--theme-accent) 55%, var(--theme-panel-border));
+  box-shadow:
+    0 16px 34px var(--theme-card-shadow),
+    inset 0 0 0 1px color-mix(in srgb, var(--theme-accent) 42%, transparent);
+}
+
 .canvas-prompt-collapsed-content,
 .canvas-bottom-composer-content {
   width: 100%;
@@ -6253,6 +6429,21 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-accent) 38%, transparent);
 }
 
+.composer-reference-upload-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--theme-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  user-select: none;
+  pointer-events: none;
+}
+
+.composer-reference-strip.dragover .composer-reference-upload-hint {
+  color: var(--theme-accent);
+  font-weight: 600;
+}
+
 .composer-reference-uploader {
   position: relative;
   flex: 0 0 auto;
@@ -6342,6 +6533,17 @@ onBeforeUnmount(() => {
   color: #fff;
   font-size: 10px;
   text-align: center;
+}
+
+.reference-status.reference-status-loading {
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 18px;
 }
 
 .composer-popover-card {
