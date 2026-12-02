@@ -1064,6 +1064,7 @@ export interface CosConfig {
   cos_secret_key: string;
   cos_bucket: string;
   cos_region: string;
+  cos_upload_domain: string;
   cos_public_base_url: string;
   updated_at?: string | null;
 }

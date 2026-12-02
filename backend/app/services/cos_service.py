@@ -50,6 +50,7 @@ class CosRuntimeConfig:
     secret_key: str
     bucket: str
     region: str
+    upload_domain: str
     public_base_url: str
     app_id: str
 
@@ -58,6 +59,14 @@ def _normalize_cos_base_url(value: str, bucket: str, region: str) -> str:
     if value.strip():
         return value.strip().rstrip("/")
     return f"https://{bucket}.cos.{region}.myqcloud.com"
+
+
+def _normalize_cos_upload_domain(value: str, bucket: str, region: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return f"{bucket}.cos.{region}.myqcloud.com"
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    return (parsed.netloc or parsed.path).strip().rstrip("/")
 
 
 def _extract_domain_from_url(value: str, fallback: str) -> str:
@@ -95,6 +104,7 @@ def get_cos_config(db: Session) -> CosRuntimeConfig:
         secret_key=secret_key,
         bucket=bucket,
         region=region,
+        upload_domain=_normalize_cos_upload_domain(record.cos_upload_domain or "", bucket, region),
         public_base_url=_normalize_cos_base_url(record.cos_public_base_url or "", bucket, region),
         app_id=_extract_app_id(bucket),
     )
@@ -275,6 +285,8 @@ def upload_bytes_to_cos(
             Region=config.region,
             SecretId=config.secret_id,
             SecretKey=config.secret_key,
+            Domain=config.upload_domain,
+            Scheme="https",
         )
     )
     try:
@@ -310,6 +322,8 @@ def delete_cos_object(db: Session, key: str, *, ignore_missing: bool = False) ->
             Region=config.region,
             SecretId=config.secret_id,
             SecretKey=config.secret_key,
+            Domain=config.upload_domain,
+            Scheme="https",
         )
     )
     try:
