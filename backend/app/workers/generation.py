@@ -950,6 +950,7 @@ def _expire_processing_task(
     if task.status == "processing":
         task.status = "failed"
     task.error_message = "" if task.status == "success" else normalized_error
+    refund_task_credit_for_generation_failure_if_needed(db, task)
     db.commit()
     logger.error(
         "Task processing timed out: task_id=%s, timeout_seconds=%s",
