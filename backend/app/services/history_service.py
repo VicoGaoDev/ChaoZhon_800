@@ -310,7 +310,10 @@ def _build_task_render_variables(db: Session, task: Task, *, cos_config) -> dict
         parts.append({"text": task.prompt or ""})
 
     generation_config = {"responseModalities": ["IMAGE"]}
-    if mode != "inpaint":
+    if mode == "inpaint":
+        if task.resolution:
+            generation_config["imageConfig"] = {"imageSize": task.resolution}
+    else:
         generation_config["imageConfig"] = {"aspectRatio": task.size or ""}
         if task.resolution:
             generation_config["imageConfig"]["imageSize"] = task.resolution

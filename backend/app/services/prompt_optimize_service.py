@@ -1,10 +1,12 @@
 import json
+import logging
 
 import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.models.external_api_config import ExternalApiConfig
 from app.models.prompt_optimize_task import PromptOptimizeTask
 from app.models.user import User
 from app.services.cos_service import load_image_as_data_url
@@ -14,10 +16,12 @@ from app.services.external_api_config_service import (
     build_secret_variables,
     get_scene_credit_cost,
     render_config,
-    require_scene_config,
+    resolve_scene_generation_configs,
 )
 from app.services.prompt_reverse_service import _extract_prompt_text, _is_credit_exempt_user
 from app.services.user_credit_service import change_user_credit_balance, get_user_credit_balance
+
+logger = logging.getLogger(__name__)
 
 PROMPT_OPTIMIZE_MODE = "promptOptimize"
 PROMPT_OPTIMIZE_MODEL = "提示词优化"
@@ -69,6 +73,77 @@ def _build_reference_image_variables(reference_images: list[str]) -> dict[str, o
     return variables
 
 
+def _scene_configs_to_try(
+    primary_config: ExternalApiConfig,
+    backup_config: ExternalApiConfig | None,
+) -> list[ExternalApiConfig]:
+    configs = [primary_config]
+    if backup_config is not None:
+        configs.append(backup_config)
+    return configs
+
+
+def _request_optimized_prompt(api_config: ExternalApiConfig, render_variables: dict[str, object]) -> str:
+    rendered = render_config(api_config, render_variables)
+    try:
+        with httpx.Client(timeout=settings.AI_TIMEOUT, trust_env=False) as client:
+            response = client.post(rendered.request_url, **build_external_request_kwargs(rendered))
+        if response.status_code != 200:
+            try:
+                detail = response.json()
+            except Exception:
+                detail = response.text
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"提示词优化失败：{detail}",
+            )
+        try:
+            return _extract_prompt_text(response.json())
+        except HTTPException as exc:
+            if exc.detail == "提示词反推返回内容为空":
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="提示词优化返回内容为空",
+                ) from exc
+            raise
+    except HTTPException:
+        raise
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="提示词优化请求超时，请稍后重试",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="提示词优化服务异常，请稍后重试",
+        ) from exc
+
+
+def _request_optimized_prompt_with_fallback(
+    configs: list[ExternalApiConfig],
+    render_variables: dict[str, object],
+) -> str:
+    last_error: HTTPException | None = None
+    for index, api_config in enumerate(configs):
+        try:
+            return _request_optimized_prompt(api_config, render_variables)
+        except HTTPException as exc:
+            last_error = exc
+            if index >= len(configs) - 1:
+                raise
+            next_config = configs[index + 1]
+            logger.warning(
+                "Prompt optimize API failed; trying next config: config_id=%s next_config_id=%s status=%s",
+                getattr(api_config, "id", None),
+                getattr(next_config, "id", None),
+                exc.status_code,
+            )
+    if last_error is not None:
+        raise last_error
+    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="提示词优化失败")
+
+
 def optimize_prompt(
     db: Session,
     user_id: int,
@@ -89,7 +164,8 @@ def optimize_prompt(
     if not normalized_style_prompt:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="提示词风格内容不能为空")
 
-    api_config = require_scene_config(db, SCENE_PROMPT_OPTIMIZE)
+    primary_config, backup_config = resolve_scene_generation_configs(db, SCENE_PROMPT_OPTIMIZE)
+    configs_to_try = _scene_configs_to_try(primary_config, backup_config)
     credit_cost = get_scene_credit_cost(db, SCENE_PROMPT_OPTIMIZE)
 
     user = db.query(User).filter(User.id == user_id).first()
@@ -112,27 +188,7 @@ def optimize_prompt(
         "prompt_optimize_style_prompt": normalized_style_prompt,
         "style_prompt": normalized_style_prompt,
     }
-    rendered = render_config(api_config, render_variables)
-
-    try:
-        with httpx.Client(timeout=settings.AI_TIMEOUT, trust_env=False) as client:
-            response = client.post(rendered.request_url, **build_external_request_kwargs(rendered))
-        if response.status_code != 200:
-            try:
-                detail = response.json()
-            except Exception:
-                detail = response.text
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"提示词优化失败：{detail}",
-            )
-        optimized_prompt = _extract_prompt_text(response.json())
-    except HTTPException:
-        raise
-    except httpx.TimeoutException:
-        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="提示词优化请求超时，请稍后重试")
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="提示词优化服务异常，请稍后重试")
+    optimized_prompt = _request_optimized_prompt_with_fallback(configs_to_try, render_variables)
 
     if not _is_credit_exempt_user(user):
         credit_description = PROMPT_OPTIMIZE_CREDIT_LOG_DESCRIPTION

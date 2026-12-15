@@ -407,7 +407,10 @@ def _call_gemini_api(
             parts.append({"text": prompt})
 
         generation_config = {"responseModalities": ["IMAGE"]}
-        if mode != "inpaint":
+        if mode == "inpaint":
+            if image_size:
+                generation_config["imageConfig"] = {"imageSize": image_size}
+        else:
             generation_config["imageConfig"] = {
                 "aspectRatio": aspect_ratio,
             }

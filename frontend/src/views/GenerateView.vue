@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, defineAsyncComponent, h, inject, nextTick, onActivated, onBeforeUnmount, onMounted, watch, type Ref } from "vue";
+import { ref, computed, defineAsyncComponent, h, inject, nextTick, onActivated, onBeforeUnmount, onMounted, shallowRef, watch, type Ref } from "vue";
 import { message, Modal, notification } from "ant-design-vue";
 import dayjs from "dayjs";
 import { useRoute, useRouter } from "vue-router";
@@ -31,6 +31,7 @@ import {
   DoubleRightOutlined,
   DownOutlined,
   ExpandOutlined,
+  ZoomInOutlined,
   FilterOutlined,
   CalendarOutlined,
   UndoOutlined,
@@ -95,6 +96,7 @@ import {
   readStoredGridColumnCount,
   writeStoredGridColumnCount,
 } from "@/lib/gridColumnPreference";
+import type { RepaintMaskHistory } from "@/components/generate/RepaintCanvas.vue";
 import type { GenerationModelOption, ImageResult, PublicPromptOptimizeStyle, SceneOptionItem, TaskApiAttempt, TaskResult, TaskSceneConfig, TaskSource, TaskType, UserAsset, UserHistoryCard, UserPrompt } from "@/types";
 
 const auth = useAuthStore();
@@ -104,6 +106,7 @@ const GENERATE_MENU_ENTRY_EVENT = "ai800:generate-menu-entry";
 const loginModalVisible = inject<Ref<boolean>>("loginModalVisible")!;
 const openPurchaseEntry = inject<() => void>("openPurchaseEntry");
 const RepaintCanvas = defineAsyncComponent(() => import("@/components/generate/RepaintCanvas.vue"));
+const RepaintZoomDialog = defineAsyncComponent(() => import("@/components/generate/RepaintZoomDialog.vue"));
 const PromptOptimizeStyleDialog = defineAsyncComponent(() => import("@/components/generate/PromptOptimizeStyleDialog.vue"));
 const PromptExpandDialog = defineAsyncComponent(() => import("@/components/generate/PromptExpandDialog.vue"));
 const UserAssetPicker = defineAsyncComponent(() => import("@/components/assets/UserAssetPicker.vue"));
@@ -330,11 +333,17 @@ const repaintCanvasRef = ref<{
   clearMask: () => void;
   hasDrawnMask: () => boolean;
   exportMaskBlob: () => Promise<Blob | null>;
+  exportMaskImageData: () => ImageData | null;
+  importMaskImageData: (data: ImageData | null, recordHistory?: boolean) => void;
+  importMaskHistory: (history: RepaintMaskHistory) => void;
+  commitPendingMask: () => void;
   undo: () => boolean;
   canUndo: () => boolean;
   redo: () => boolean;
   canRedo: () => boolean;
 } | null>(null);
+const repaintZoomOpen = ref(false);
+const repaintZoomSeed = shallowRef<ImageData | null>(null);
 
 const previewVisible = ref(false);
 const previewCurrent = ref("");
@@ -887,7 +896,17 @@ const selectedModelCreditCost = computed(() => resolveSceneCreditCost(
 ));
 const promptReverseCreditCost = computed(() => sceneCostMap.value.prompt_reverse ?? DEFAULT_SCENE_COSTS.prompt_reverse);
 const promptOptimizeCreditCost = computed(() => sceneCostMap.value.prompt_optimize ?? DEFAULT_SCENE_COSTS.prompt_optimize);
-const inpaintCreditCost = computed(() => sceneCostMap.value.inpaint ?? DEFAULT_SCENE_COSTS.inpaint);
+const inpaintScene = computed(() => taskScenes.value.find((item) => item.scene_key === "inpaint"));
+const inpaintResolutionOptions = computed(() => (
+  inpaintScene.value?.image_size_options?.length
+    ? inpaintScene.value.image_size_options
+    : DEFAULT_IMAGE_SIZE_OPTIONS
+));
+const inpaintHideResolution = computed(() => !!inpaintScene.value?.hide_resolution);
+const inpaintCreditCost = computed(() => resolveSceneCreditCost(
+  "inpaint",
+  inpaintHideResolution.value ? "" : resolution.value,
+));
 const isExtendedToolMode = computed(() => generateMode.value === "promptReverse" || generateMode.value === "inpaint");
 const activeExtendedToolLabel = computed(() => (
   generateMode.value === "promptReverse"
@@ -1636,7 +1655,7 @@ function startTaskPolling() {
 }
 
 function getTaskDraftCreditCost(task: GeneratedTaskItem, nextNumImages = task.numImages) {
-  if (task.mode === "inpaint") return inpaintCreditCost.value;
+  if (task.mode === "inpaint") return resolveSceneCreditCost("inpaint", task.resolution);
   const perImageCost = task.model ? resolveSceneCreditCost(task.model, task.resolution) : selectedModelCreditCost.value;
   return nextNumImages * perImageCost;
 }
@@ -2313,6 +2332,41 @@ function handleMaskChange(value: boolean) {
   canRedoMask.value = repaintCanvasRef.value?.canRedo() ?? false;
 }
 
+function imageDataEquals(left: ImageData | null, right: ImageData | null) {
+  if (left === right) return true;
+  if (!left || !right || left.width !== right.width || left.height !== right.height) return false;
+  const leftData = left.data;
+  const rightData = right.data;
+  if (leftData.length !== rightData.length) return false;
+  for (let index = 0; index < leftData.length; index += 1) {
+    if (leftData[index] !== rightData[index]) return false;
+  }
+  return true;
+}
+
+function openRepaintZoom() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  const canvas = repaintCanvasRef.value;
+  canvas?.commitPendingMask();
+  repaintZoomSeed.value = canvas?.exportMaskImageData() ?? null;
+  repaintZoomOpen.value = true;
+}
+
+function applyRepaintZoomHistory(history: RepaintMaskHistory | null) {
+  const canvas = repaintCanvasRef.value;
+  if (!canvas || !history) return;
+  const unchanged = !history.undo.length
+    && !history.redo.length
+    && imageDataEquals(repaintZoomSeed.value, history.baked);
+  if (unchanged) return;
+  canvas.importMaskHistory(history);
+}
+
+function handleRepaintZoomOpenChange(value: boolean) {
+  repaintZoomOpen.value = value;
+  if (!value) repaintZoomSeed.value = null;
+}
+
 function getRepaintBrushPreviewStyle() {
   const size = Math.max(10, Math.min(brushSize.value, 34));
   return {
@@ -2695,8 +2749,8 @@ async function handleGenerate() {
       mode: "inpaint",
       prompt: submitPrompt,
       num_images: 1,
-      size: size.value,
-      resolution: resolution.value,
+      size: "",
+      resolution: inpaintHideResolution.value ? "" : resolution.value,
       custom_size: "",
       source_image: sourceImageUrl.value,
       mask_image: maskUploadUrl,
@@ -3432,6 +3486,17 @@ watch([resolutionOptions, hideResolution], ([options, shouldHide]) => {
     resolution.value = options[0].value;
   }
 }, { immediate: true });
+
+watch(
+  [() => generateMode.value, inpaintResolutionOptions, inpaintHideResolution],
+  ([mode, options, shouldHide]) => {
+    if (mode !== "inpaint" || shouldHide || !options.length) return;
+    if (!options.some((item) => item.value === resolution.value)) {
+      resolution.value = options[0].value;
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   [() => selectedModel.value, () => generateMode.value, customSizeMin, customSizeMax, customSizeStep, supportsCustomSize],
@@ -4509,6 +4574,13 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                   </div>
 
                   <div class="repaint-canvas-shell">
+                    <div class="canvas-zoom-btn-wrap">
+                      <a-tooltip title="放大涂抹">
+                        <button type="button" class="canvas-zoom-btn" @click.stop="openRepaintZoom">
+                          <ZoomInOutlined />
+                        </button>
+                      </a-tooltip>
+                    </div>
                     <button type="button" class="canvas-remove-btn" @click.stop="removeSourceImage">
                       <CloseOutlined />
                     </button>
@@ -4632,6 +4704,18 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                     支持画笔、擦除、矩形、圆形和文字选区，可切换圈选线条颜色；选择文字工具后点击图片即可原地输入。
                   </div>
                 </template>
+              </div>
+
+              <div v-if="!inpaintHideResolution" class="settings-row settings-row-inline config-section compact-config-section">
+                <div class="setting-item setting-item-inline">
+                  <label>分辨率</label>
+                  <OptionGridPicker
+                    v-model="resolution"
+                    :options="inpaintResolutionOptions"
+                    panel-title="选择分辨率"
+                    placeholder="选择分辨率"
+                  />
+                </div>
               </div>
 
               <div class="prompt-block inpaint-prompt-block">
@@ -5305,6 +5389,17 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
       v-model:open="promptOptimizeStyleDialogOpen"
       @confirm="handlePromptOptimizeStyleConfirm"
       @update:open="(value) => { if (!value) closePromptOptimizeStyleDialog(); }"
+    />
+    <RepaintZoomDialog
+      v-if="repaintZoomOpen"
+      :open="repaintZoomOpen"
+      :image-url="sourceDisplayUrl"
+      :seed-mask="repaintZoomSeed"
+      v-model:brush-size="brushSize"
+      v-model:tool="repaintTool"
+      v-model:line-color="repaintLineColor"
+      @apply="applyRepaintZoomHistory"
+      @update:open="handleRepaintZoomOpenChange"
     />
     <PromptExpandDialog
       v-model:open="promptExpandOpen"
@@ -7080,6 +7175,39 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
   border-radius: 18px;
 }
 
+.canvas-zoom-btn-wrap {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+}
+
+.canvas-zoom-btn {
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(38, 38, 42, 0.84);
+  color: rgba(255, 255, 255, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(8px);
+
+  &:hover {
+    background: rgba(48, 48, 54, 0.94);
+    border-color: rgba(255, 255, 255, 0.24);
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: scale(0.94);
+  }
+}
+
 .canvas-remove-btn {
   position: absolute;
   top: 12px;
@@ -8797,6 +8925,8 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .generate-page .result-mor
   .reverse-preview-image,
   .reverse-action-btn,
   .repaint-status-card,
+  .canvas-zoom-btn-wrap,
+  .canvas-zoom-btn,
   .canvas-remove-btn,
   .tool-btn,
   .result-card,

@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { ref, nextTick, watch } from "vue";
+import { ref, nextTick, onBeforeUnmount, onMounted, toRaw, watch } from "vue";
 
 const EXPORT_MASK_COLOR = "#fff";
 const EXPORT_MASK_BG = "#000";
+const PREVIEW_MASK_ALPHA = 0.75;
+const PREVIEW_SHAPE_FILL_ALPHA = 0.4;
+const PREVIEW_TEXT_ALPHA = 0.92;
 
 const props = withDefaults(defineProps<{
   imageUrl: string;
@@ -10,11 +13,14 @@ const props = withDefaults(defineProps<{
   brushSize?: number;
   tool?: "paint" | "erase" | "rect" | "circle" | "text";
   lineColor?: string;
+  enlarged?: boolean;
+  seedMask?: ImageData | null;
 }>(), {
   maskUrl: "",
   brushSize: 28,
   tool: "paint",
   lineColor: "#c38d36",
+  enlarged: false,
 });
 
 const emit = defineEmits<{
@@ -33,22 +39,36 @@ interface TextOverlay {
   fontSize: number;
 }
 
+export interface RepaintMaskHistoryEntry {
+  exported: ImageData;
+  text: TextOverlay | null;
+}
+
+export interface RepaintMaskHistory {
+  undo: RepaintMaskHistoryEntry[];
+  redo: RepaintMaskHistoryEntry[];
+  current: RepaintMaskHistoryEntry;
+  baked: ImageData | null;
+}
+
 function cloneTextOverlay(overlay: TextOverlay | null): TextOverlay | null {
   return overlay ? { ...overlay } : null;
 }
 
 const historyStack: Array<{
-  view: ImageData;
+  view: ImageData | null;
   exported: ImageData;
   text: TextOverlay | null;
 }> = [];
 const redoStack: Array<{
-  view: ImageData;
+  view: ImageData | null;
   exported: ImageData;
   text: TextOverlay | null;
 }> = [];
 
 const hasMask = ref(false);
+let initializedImageUrl = "";
+let seedApplied = false;
 let drawing = false;
 let lastViewPoint: { x: number; y: number } | null = null;
 let lastExportPoint: { x: number; y: number } | null = null;
@@ -70,21 +90,25 @@ function resetExportCanvas(width: number, height: number) {
 }
 
 function setupViewCanvas() {
+  fitEnlargedImage();
   const image = imageRef.value;
   const canvas = canvasRef.value;
   if (!image || !canvas) return;
 
-  const rect = image.getBoundingClientRect();
+  const width = image.clientWidth;
+  const height = image.clientHeight;
+  if (!width || !height) return;
+
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.max(1, Math.round(rect.width * dpr));
-  canvas.height = Math.max(1, Math.round(rect.height * dpr));
-  canvas.style.width = `${rect.width}px`;
-  canvas.style.height = `${rect.height}px`;
+  canvas.width = Math.max(1, Math.round(width * dpr));
+  canvas.height = Math.max(1, Math.round(height * dpr));
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
 
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, rect.width, rect.height);
+  ctx.clearRect(0, 0, width, height);
 }
 
 function normalizeHexColor(color: string) {
@@ -93,10 +117,10 @@ function normalizeHexColor(color: string) {
   if (/^#[0-9a-fA-F]{3}$/.test(value)) {
     return `#${value.slice(1).split("").map((char) => `${char}${char}`).join("")}`;
   }
-  return "#ffab25";
+  return "#ff9500";
 }
 
-function getPreviewMaskColor(alpha = 0.5) {
+function getPreviewMaskColor(alpha = PREVIEW_MASK_ALPHA) {
   const normalized = normalizeHexColor(props.lineColor);
   const r = Number.parseInt(normalized.slice(1, 3), 16);
   const g = Number.parseInt(normalized.slice(3, 5), 16);
@@ -242,7 +266,7 @@ function renderPreviewFromExport() {
   if (!canvas || !exportCtx || !exportCanvas.width || !exportCanvas.height) return;
   const viewCtx = canvas.getContext("2d");
   if (!viewCtx) return;
-  const previewColor = getPreviewMaskColor(0.5);
+  const previewColor = getPreviewMaskColor();
 
   const rect = canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -269,7 +293,7 @@ function renderPreviewFromExport() {
   viewCtx.drawImage(tempCanvas, 0, 0, rect.width, rect.height);
   if (textOverlay?.text) {
     const scale = rect.width / exportCanvas.width;
-    drawTextOverlayOnContext(viewCtx, textOverlay, getPreviewMaskColor(0.9).css, scale);
+    drawTextOverlayOnContext(viewCtx, textOverlay, getPreviewMaskColor(PREVIEW_TEXT_ALPHA).css, scale);
   }
 }
 
@@ -285,7 +309,26 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
   });
 }
 
+function drawImageData(data: ImageData) {
+  if (!exportCtx || !data.width || !data.height) return;
+  const source = toRaw(data);
+  const tempCanvas = document.createElement("canvas");
+  tempCanvas.width = source.width;
+  tempCanvas.height = source.height;
+  const tempCtx = tempCanvas.getContext("2d");
+  if (!tempCtx) return;
+  tempCtx.putImageData(source, 0, 0);
+  exportCtx.drawImage(tempCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+}
+
 async function applyInitialMask() {
+  if (props.seedMask !== undefined) {
+    if (!seedApplied && props.seedMask && exportCtx) drawImageData(props.seedMask);
+    seedApplied = true;
+    renderPreviewFromExport();
+    recomputeMaskState();
+    return;
+  }
   if (!props.maskUrl || !exportCtx) {
     renderPreviewFromExport();
     recomputeMaskState();
@@ -302,20 +345,34 @@ async function applyInitialMask() {
   recomputeMaskState();
 }
 
-async function initializeCanvas() {
+async function initializeCanvas(force = false) {
   const image = imageRef.value;
   const canvas = canvasRef.value;
-  if (!image || !image.naturalWidth || !image.naturalHeight) return;
+  if (!image || !image.naturalWidth || !image.naturalHeight || !canvas) return;
+  const currentUrl = (props.imageUrl || "").trim();
+  if (
+    !force
+    && currentUrl
+    && initializedImageUrl === currentUrl
+    && exportCanvas.width === image.naturalWidth
+    && exportCanvas.height === image.naturalHeight
+  ) {
+    setupViewCanvas();
+    renderPreviewFromExport();
+    recomputeMaskState();
+    return;
+  }
   setupViewCanvas();
   resetExportCanvas(image.naturalWidth, image.naturalHeight);
-  const viewCtx = canvas?.getContext("2d");
-  if (viewCtx && canvas) {
+  const viewCtx = canvas.getContext("2d");
+  if (viewCtx) {
     viewCtx.clearRect(0, 0, canvas.width, canvas.height);
   }
   historyStack.length = 0;
   redoStack.length = 0;
   hasMask.value = false;
   textOverlay = null;
+  initializedImageUrl = currentUrl;
   closeTextDialog();
   emit("mask-change", false);
   await applyInitialMask();
@@ -323,7 +380,7 @@ async function initializeCanvas() {
 
 async function handleImageLoad() {
   await nextTick();
-  await initializeCanvas();
+  await initializeCanvas(false);
 }
 
 function drawLine(
@@ -356,7 +413,7 @@ function drawPreviewShape(
   const canvas = canvasRef.value;
   const viewCtx = canvas?.getContext("2d");
   if (!canvas || !viewCtx) return;
-  const previewColor = getPreviewMaskColor(0.2);
+  const previewColor = getPreviewMaskColor(PREVIEW_SHAPE_FILL_ALPHA);
   viewCtx.save();
   viewCtx.lineWidth = Math.max(2, width);
   viewCtx.strokeStyle = getPreviewMaskColor(0.95).css;
@@ -530,6 +587,7 @@ function handlePointerMove(event: PointerEvent) {
   lastViewPoint = points.viewPoint;
   lastExportPoint = points.exportPoint;
   renderPreviewFromExport();
+  recomputeMaskState();
 }
 
 function stopDrawing(event?: PointerEvent) {
@@ -558,24 +616,31 @@ function stopDrawing(event?: PointerEvent) {
 }
 
 function clearMask() {
-  initializeCanvas();
+  initializedImageUrl = "";
+  void initializeCanvas(true);
 }
 
-function undo() {
-  const canvas = canvasRef.value;
-  const viewCtx = canvas?.getContext("2d");
-  const snapshot = historyStack.pop();
-  if (!canvas || !viewCtx || !exportCtx || !snapshot) return false;
-  redoStack.push({
-    view: viewCtx.getImageData(0, 0, canvas.width, canvas.height),
-    exported: exportCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height),
-    text: cloneTextOverlay(textOverlay),
-  });
-  viewCtx.putImageData(snapshot.view, 0, 0);
-  exportCtx.putImageData(snapshot.exported, 0, 0);
+function restoreSnapshot(snapshot: { exported: ImageData; text: TextOverlay | null }) {
+  if (!exportCtx || !exportCanvas.width || !exportCanvas.height) return;
+  if (snapshot.exported.width === exportCanvas.width && snapshot.exported.height === exportCanvas.height) {
+    exportCtx.putImageData(snapshot.exported, 0, 0);
+  } else {
+    drawImageData(snapshot.exported);
+  }
   textOverlay = cloneTextOverlay(snapshot.text);
   recomputeMaskState();
   renderPreviewFromExport();
+}
+
+function undo() {
+  const snapshot = historyStack.pop();
+  if (!exportCtx || !exportCanvas.width || !exportCanvas.height || !snapshot) return false;
+  redoStack.push({
+    view: null,
+    exported: exportCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height),
+    text: cloneTextOverlay(textOverlay),
+  });
+  restoreSnapshot(snapshot);
   return true;
 }
 
@@ -584,20 +649,15 @@ function canUndo() {
 }
 
 function redo() {
-  const canvas = canvasRef.value;
-  const viewCtx = canvas?.getContext("2d");
   const snapshot = redoStack.pop();
-  if (!canvas || !viewCtx || !exportCtx || !snapshot) return false;
+  if (!exportCtx || !exportCanvas.width || !exportCanvas.height || !snapshot) return false;
   historyStack.push({
-    view: viewCtx.getImageData(0, 0, canvas.width, canvas.height),
+    view: null,
     exported: exportCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height),
     text: cloneTextOverlay(textOverlay),
   });
-  viewCtx.putImageData(snapshot.view, 0, 0);
-  exportCtx.putImageData(snapshot.exported, 0, 0);
-  textOverlay = cloneTextOverlay(snapshot.text);
-  recomputeMaskState();
-  renderPreviewFromExport();
+  if (historyStack.length > 20) historyStack.shift();
+  restoreSnapshot(snapshot);
   return true;
 }
 
@@ -607,6 +667,98 @@ function canRedo() {
 
 function hasDrawnMask() {
   return hasMask.value;
+}
+
+function isReady() {
+  return Boolean(initializedImageUrl && exportCanvas.width && exportCanvas.height && exportCtx);
+}
+
+function fitEnlargedImage() {
+  if (!props.enlarged) return;
+  const image = imageRef.value;
+  if (!image) return;
+  if (image.style.width || image.style.height) {
+    image.style.width = "";
+    image.style.height = "";
+  }
+}
+
+function refreshLayout() {
+  if (!isReady()) return;
+  fitEnlargedImage();
+  setupViewCanvas();
+  renderPreviewFromExport();
+}
+
+function exportMaskImageData(): ImageData | null {
+  if (!hasMask.value || !exportCtx || !exportCanvas.width || !exportCanvas.height) return null;
+  const outputCanvas = document.createElement("canvas");
+  outputCanvas.width = exportCanvas.width;
+  outputCanvas.height = exportCanvas.height;
+  const outputCtx = outputCanvas.getContext("2d");
+  if (!outputCtx) return null;
+  outputCtx.drawImage(exportCanvas, 0, 0);
+  if (textOverlay?.text) {
+    drawTextOverlayOnContext(outputCtx, textOverlay, EXPORT_MASK_COLOR);
+  }
+  return outputCtx.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
+}
+
+function exportMaskHistory(): RepaintMaskHistory | null {
+  if (!exportCtx || !exportCanvas.width || !exportCanvas.height) return null;
+  const cloneEntry = (entry: { exported: ImageData; text: TextOverlay | null }): RepaintMaskHistoryEntry => ({
+    exported: entry.exported,
+    text: cloneTextOverlay(entry.text),
+  });
+  return {
+    undo: historyStack.map(cloneEntry),
+    redo: redoStack.map(cloneEntry),
+    current: {
+      exported: exportCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height),
+      text: cloneTextOverlay(textOverlay),
+    },
+    baked: exportMaskImageData(),
+  };
+}
+
+function importMaskHistory(history: RepaintMaskHistory) {
+  const image = imageRef.value;
+  if (!image?.naturalWidth || !image.naturalHeight || !exportCtx || !exportCanvas.width || !exportCanvas.height) return;
+  const toSnapshot = (entry: RepaintMaskHistoryEntry) => ({
+    view: null,
+    exported: entry.exported,
+    text: cloneTextOverlay(entry.text),
+  });
+  let combined = historyStack.slice();
+  if (history.undo.length) {
+    combined = combined.concat(history.undo.map(toSnapshot));
+  } else if (history.redo.length === 0) {
+    combined = combined.concat([{
+      view: null,
+      exported: exportCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height),
+      text: cloneTextOverlay(textOverlay),
+    }]);
+  }
+  while (combined.length > 20) combined.shift();
+  historyStack.length = 0;
+  historyStack.push(...combined);
+  redoStack.length = 0;
+  redoStack.push(...history.redo.map(toSnapshot));
+  closeTextDialog();
+  restoreSnapshot(history.current);
+}
+
+function importMaskImageData(data: ImageData | null, recordHistory = true) {
+  const image = imageRef.value;
+  if (!image?.naturalWidth || !image.naturalHeight || !exportCtx) return;
+  if (recordHistory) pushSnapshot();
+  textOverlay = null;
+  closeTextDialog();
+  resetExportCanvas(image.naturalWidth, image.naturalHeight);
+  if (data) drawImageData(data);
+  setupViewCanvas();
+  renderPreviewFromExport();
+  recomputeMaskState();
 }
 
 function exportMaskBlob(): Promise<Blob | null> {
@@ -632,20 +784,31 @@ defineExpose({
   clearMask,
   hasDrawnMask,
   exportMaskBlob,
+  exportMaskImageData,
+  exportMaskHistory,
+  importMaskImageData,
+  importMaskHistory,
+  isReady,
+  refreshLayout,
+  commitPendingMask: stopDrawing,
   undo,
   canUndo,
   redo,
   canRedo,
 });
 
-watch(() => props.imageUrl, async () => {
+watch(() => props.imageUrl, async (nextUrl, prevUrl) => {
+  if ((nextUrl || "").trim() === (prevUrl || "").trim()) return;
+  initializedImageUrl = "";
   await nextTick();
-  await initializeCanvas();
+  await initializeCanvas(true);
 });
 
-watch(() => props.maskUrl, async () => {
+watch(() => props.maskUrl, async (nextUrl, prevUrl) => {
+  if ((nextUrl || "").trim() === (prevUrl || "").trim()) return;
+  initializedImageUrl = "";
   await nextTick();
-  await initializeCanvas();
+  await initializeCanvas(true);
 });
 
 watch(() => props.lineColor, () => {
@@ -671,10 +834,28 @@ watch(() => props.brushSize, () => {
     renderPreviewFromExport();
   }
 });
+
+let resizeObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  const image = imageRef.value;
+  if (!image || typeof ResizeObserver === "undefined") return;
+  resizeObserver = new ResizeObserver(() => {
+    refreshLayout();
+  });
+  resizeObserver.observe(image);
+  const stage = props.enlarged ? image.parentElement?.parentElement : null;
+  if (stage) resizeObserver.observe(stage);
+});
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+});
 </script>
 
 <template>
-  <div class="repaint-canvas">
+  <div class="repaint-canvas" :class="{ 'repaint-canvas-enlarged': enlarged }">
     <img
       ref="imageRef"
       :src="imageUrl"
@@ -734,6 +915,20 @@ watch(() => props.brushSize, () => {
 .repaint-image {
   width: 100%;
   display: block;
+}
+
+.repaint-canvas-enlarged {
+  width: fit-content;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+}
+
+.repaint-canvas-enlarged .repaint-image {
+  width: auto;
+  height: auto;
+  max-width: calc(100vw - 140px);
+  max-height: calc(100vh - 120px);
 }
 
 .mask-canvas {

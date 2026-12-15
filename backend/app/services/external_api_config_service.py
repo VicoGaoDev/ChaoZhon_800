@@ -72,7 +72,7 @@ DEFAULT_SCENE_DEFINITIONS = [
     {"scene_key": SCENE_BANANA_PRO_PLUS_EDIT, "scene_type": SCENE_TYPE_IMAGE_EDIT, "scene_label": "Banana Pro+", "scene_description": "增强稳定版", "sort_order": 140, "hide_aspect_ratio": False, "hide_resolution": False, "hide_custom_size": True},
     {"scene_key": SCENE_PROMPT_REVERSE, "scene_type": SCENE_TYPE_PROMPT_REVERSE, "scene_label": "提示词反推", "scene_description": "图片反推提示词", "sort_order": 50, "hide_aspect_ratio": True, "hide_resolution": True, "hide_custom_size": True},
     {"scene_key": SCENE_PROMPT_OPTIMIZE, "scene_type": SCENE_TYPE_PROMPT_OPTIMIZE, "scene_label": "提示词优化", "scene_description": "优化当前提示词", "sort_order": 55, "hide_aspect_ratio": True, "hide_resolution": True, "hide_custom_size": True},
-    {"scene_key": SCENE_INPAINT, "scene_type": SCENE_TYPE_INPAINT, "scene_label": "局部重绘", "scene_description": "图编辑/局部重绘", "sort_order": 60, "hide_aspect_ratio": True, "hide_resolution": True, "hide_custom_size": True},
+    {"scene_key": SCENE_INPAINT, "scene_type": SCENE_TYPE_INPAINT, "scene_label": "局部重绘", "scene_description": "图编辑/局部重绘", "sort_order": 60, "hide_aspect_ratio": True, "hide_resolution": False, "hide_custom_size": True},
 ]
 SCENE_DEFAULT_CREDIT_COSTS = {
     SCENE_BANANA: 4,
@@ -127,6 +127,8 @@ def is_builtin_scene(scene_key: str) -> bool:
 def _get_default_scene_options(scene_type: str) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
     if scene_type in {SCENE_TYPE_GENERATE, SCENE_TYPE_IMAGE_EDIT}:
         return DEFAULT_ASPECT_RATIO_OPTIONS, DEFAULT_IMAGE_SIZE_OPTIONS, DEFAULT_CUSTOM_SIZE_OPTIONS
+    if scene_type == SCENE_TYPE_INPAINT:
+        return [], DEFAULT_IMAGE_SIZE_OPTIONS, []
     return [], [], []
 
 
