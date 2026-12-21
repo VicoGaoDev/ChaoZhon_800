@@ -344,11 +344,14 @@ def _render_request_preview(config: ExternalApiConfig, variables: dict[str, Any]
     }
 
 
-def _resolve_task_bound_generation_configs(db: Session, task: Task) -> tuple[ExternalApiConfig | None, ExternalApiConfig | None]:
+def _resolve_task_bound_generation_configs(
+    db: Session,
+    task: Task,
+) -> tuple[ExternalApiConfig | None, ExternalApiConfig | None, ExternalApiConfig | None]:
     mode = (task.mode or "generate").strip() or "generate"
     scene_key = TASK_TYPE_INPAINT if mode == "inpaint" else (task.model or "")
     if not scene_key:
-        return None, None
+        return None, None, None
     try:
         return resolve_scene_generation_configs(db, scene_key)
     except Exception:
@@ -366,7 +369,7 @@ def _resolve_task_bound_generation_configs(db: Session, task: Task) -> tuple[Ext
         .first()
     )
     if not binding:
-        return None, None
+        return None, None, None
     primary_config = (
         db.query(ExternalApiConfig).filter(ExternalApiConfig.id == binding.api_config_id).first()
         if binding.api_config_id
@@ -377,7 +380,16 @@ def _resolve_task_bound_generation_configs(db: Session, task: Task) -> tuple[Ext
         if binding.backup_api_config_id and binding.backup_api_config_id != binding.api_config_id
         else None
     )
-    return primary_config, backup_config
+    fallback_config = (
+        db.query(ExternalApiConfig).filter(ExternalApiConfig.id == binding.fallback_api_config_id).first()
+        if (
+            binding.fallback_api_config_id
+            and binding.fallback_api_config_id != binding.api_config_id
+            and binding.fallback_api_config_id != binding.backup_api_config_id
+        )
+        else None
+    )
+    return primary_config, backup_config, fallback_config
 
 
 def _build_admin_request_previews_for_attempts(
@@ -417,15 +429,25 @@ def _build_admin_request_previews_for_attempts(
         preview = _render_request_preview(config, variables)
         if preview:
             preview_by_config_name[config_name] = preview
-    bound_primary_config, bound_backup_config = _resolve_task_bound_generation_configs(db, task)
+    bound_primary_config, bound_backup_config, bound_fallback_config = _resolve_task_bound_generation_configs(db, task)
     bound_primary_preview = _render_request_preview(bound_primary_config, variables) if bound_primary_config else None
     bound_backup_preview = _render_request_preview(bound_backup_config, variables) if bound_backup_config else None
+    bound_fallback_preview = _render_request_preview(bound_fallback_config, variables) if bound_fallback_config else None
 
     result: dict[int, dict] = {}
     for attempt in attempts:
         if not attempt.id:
             continue
-        preview = bound_backup_preview if attempt.is_fallback and bound_backup_preview else bound_primary_preview
+        preview = None
+        if attempt.is_fallback:
+            if bound_fallback_config and int(attempt.api_config_id or 0) == int(bound_fallback_config.id):
+                preview = bound_fallback_preview
+            elif bound_backup_config and int(attempt.api_config_id or 0) == int(bound_backup_config.id):
+                preview = bound_backup_preview
+            else:
+                preview = bound_backup_preview or bound_fallback_preview
+        else:
+            preview = bound_primary_preview
         if not preview:
             preview = (
                 preview_by_config_id.get(int(attempt.api_config_id or 0))

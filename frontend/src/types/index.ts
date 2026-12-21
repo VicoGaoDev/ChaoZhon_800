@@ -1137,6 +1137,10 @@ export interface ExternalApiSceneBinding {
   backup_api_config_name: string;
   backup_api_group_name: string;
   backup_api_status?: ExternalApiConfigStatus | null;
+  fallback_api_config_id?: number | null;
+  fallback_api_config_name: string;
+  fallback_api_group_name: string;
+  fallback_api_status?: ExternalApiConfigStatus | null;
   credit_cost: number;
   estimated_seconds: number;
   resolution_credit_costs_json: string;
@@ -1161,6 +1165,7 @@ export interface ExternalApiSceneBindingCreatePayload {
   custom_size_step: number;
   api_config_id: number | null;
   backup_api_config_id: number | null;
+  fallback_api_config_id: number | null;
   display_name: string;
   subtitle: string;
   credit_cost: number;

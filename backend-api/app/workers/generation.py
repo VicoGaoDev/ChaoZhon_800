@@ -30,7 +30,7 @@ from app.services.external_api_config_service import (
     build_external_request_kwargs,
     build_secret_variables,
     render_config,
-    require_scene_config,
+    resolve_scene_generation_configs,
     resolve_mapped_resolution,
     resolve_smart_cutout_prompt,
     SCENE_INPAINT,
@@ -331,9 +331,12 @@ def _call_gemini_api(
 
     try:
         scene_key = SCENE_INPAINT if mode == "inpaint" else model_key
-        config = require_scene_config(db, scene_key)
-        config_name = config.name
-        configured_field_path = (config.result_base64_field or "").strip()
+        primary_config, backup_config, fallback_config = resolve_scene_generation_configs(db, scene_key)
+        configs_to_try = [primary_config]
+        if backup_config is not None:
+            configs_to_try.append(backup_config)
+        if fallback_config is not None:
+            configs_to_try.append(fallback_config)
         mapped_resolution = resolve_mapped_resolution(db, scene_key, aspect_ratio, image_size)
         cos_config = get_optional_cos_config(db)
 
@@ -425,72 +428,98 @@ def _call_gemini_api(
 
         render_variables["contents_parts"] = parts
         render_variables["generation_config"] = generation_config
-        rendered = render_config(
-            config,
-            render_variables,
-        )
-        if mode == "smart_cutout" and isinstance(rendered.payload, dict):
-            cutout_prompt = str(render_variables.get("prompt") or resolve_smart_cutout_prompt(prompt, int(render_variables.get("reference_image_count") or 0)))
-            next_payload = dict(rendered.payload)
-            next_payload["prompt"] = cutout_prompt
-            if isinstance(next_payload.get("size"), str) and not str(next_payload["size"]).strip():
-                next_payload.pop("size", None)
-            rendered.payload = next_payload
-        request_kwargs = build_external_request_kwargs(rendered)
-        db.close()
 
-        auth_value = rendered.headers.get("Authorization", "")
-        logger.info(
-            "Calling generation API: config=%s, mode=%s, prompt=%s, ratio=%s, size=%s, custom_size=%s, ref_count=%d, auth_prefix=%s, request_mode=%s",
-            config_name,
-            mode,
-            prompt[:60],
-            aspect_ratio,
-            image_size,
-            custom_size,
-            len(reference_images or []),
-            (auth_value[:8] + "...") if auth_value else "none",
-            "multipart" if should_use_multipart_request(rendered) else "json",
-        )
-
-        with httpx.Client(timeout=settings.AI_TIMEOUT, trust_env=False) as client:
-            resp = client.post(
-                rendered.request_url,
-                **request_kwargs,
-            )
-
-            if resp.status_code != 200:
-                logger.error(
-                    "Generation API HTTP %s: %s", resp.status_code, resp.text[:500]
+        last_error_message = ""
+        last_http_status: int | None = None
+        for attempt_index, config in enumerate(configs_to_try, start=1):
+            config_name = config.name
+            configured_field_path = (config.result_base64_field or "").strip()
+            try:
+                rendered = render_config(
+                    config,
+                    render_variables,
                 )
-                return None, _clip_error_message(
-                    f"生图接口返回 HTTP {resp.status_code}: {resp.text[:500] or '(空响应)'}"
-                ), resp.status_code
+                if mode == "smart_cutout" and isinstance(rendered.payload, dict):
+                    cutout_prompt = str(render_variables.get("prompt") or resolve_smart_cutout_prompt(prompt, int(render_variables.get("reference_image_count") or 0)))
+                    next_payload = dict(rendered.payload)
+                    next_payload["prompt"] = cutout_prompt
+                    if isinstance(next_payload.get("size"), str) and not str(next_payload["size"]).strip():
+                        next_payload.pop("size", None)
+                    rendered.payload = next_payload
+                request_kwargs = build_external_request_kwargs(rendered)
 
-            data = resp.json()
-
-        if configured_field_path:
-            result, error_message = _extract_configured_image_data(data, configured_field_path)
-            if result:
-                img_bytes, mime = result
+                auth_value = rendered.headers.get("Authorization", "")
                 logger.info(
-                    "Generation API success, configured field=%s, mime=%s, image size: %d bytes",
-                    configured_field_path, mime, len(img_bytes),
+                    "Calling generation API: config=%s, attempt=%d/%d, mode=%s, prompt=%s, ratio=%s, size=%s, custom_size=%s, ref_count=%d, auth_prefix=%s, request_mode=%s",
+                    config_name,
+                    attempt_index,
+                    len(configs_to_try),
+                    mode,
+                    prompt[:60],
+                    aspect_ratio,
+                    image_size,
+                    custom_size,
+                    len(reference_images or []),
+                    (auth_value[:8] + "...") if auth_value else "none",
+                    "multipart" if should_use_multipart_request(rendered) else "json",
                 )
-                return result, "", None
-            logger.warning("Generation API configured field extraction failed: %s", error_message)
-            return None, error_message, None
 
-        result, error_message = _extract_legacy_image_data(data)
-        return result, error_message, None
+                with httpx.Client(timeout=settings.AI_TIMEOUT, trust_env=False) as client:
+                    resp = client.post(
+                        rendered.request_url,
+                        **request_kwargs,
+                    )
+
+                    if resp.status_code != 200:
+                        logger.error(
+                            "Generation API HTTP %s: %s", resp.status_code, resp.text[:500]
+                        )
+                        last_error_message = _clip_error_message(
+                            f"生图接口返回 HTTP {resp.status_code}: {resp.text[:500] or '(空响应)'}"
+                        )
+                        last_http_status = resp.status_code
+                        continue
+
+                    data = resp.json()
+
+                if configured_field_path:
+                    result, error_message = _extract_configured_image_data(data, configured_field_path)
+                    if result:
+                        img_bytes, mime = result
+                        logger.info(
+                            "Generation API success, configured field=%s, mime=%s, image size: %d bytes",
+                            configured_field_path, mime, len(img_bytes),
+                        )
+                        return result, "", None
+                    logger.warning("Generation API configured field extraction failed: %s", error_message)
+                    last_error_message = error_message
+                    last_http_status = None
+                    continue
+
+                result, error_message = _extract_legacy_image_data(data)
+                if result:
+                    return result, "", None
+                last_error_message = error_message
+                last_http_status = None
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+                logger.error("Generation API config error: %s", detail)
+                last_error_message = _clip_error_message(detail)
+                last_http_status = None
+            except httpx.TimeoutException:
+                logger.error("Generation API request timed out (%s seconds)", settings.AI_TIMEOUT)
+                last_error_message = f"生图接口请求超时（{settings.AI_TIMEOUT} 秒）"
+                last_http_status = None
+            except Exception as e:
+                logger.error("Generation API error: %s", e, exc_info=True)
+                last_error_message = _clip_error_message(f"生图接口调用异常: {e}")
+                last_http_status = None
+
+        return None, last_error_message or "生图失败", last_http_status
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         logger.error("Generation API config error: %s", detail)
         return None, _clip_error_message(detail), None
-
-    except httpx.TimeoutException:
-        logger.error("Generation API request timed out (%s seconds)", settings.AI_TIMEOUT)
-        return None, f"生图接口请求超时（{settings.AI_TIMEOUT} 秒）", None
     except Exception as e:
         logger.error("Generation API error: %s", e, exc_info=True)
         return None, _clip_error_message(f"生图接口调用异常: {e}"), None

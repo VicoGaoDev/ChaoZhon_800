@@ -688,10 +688,12 @@ def _call_gemini_api(
     attempts: list[ApiAttemptRecord] = []
     try:
         scene_key = SCENE_INPAINT if mode == "inpaint" else model_key
-        primary_config, backup_config = resolve_scene_generation_configs(db, scene_key)
+        primary_config, backup_config, fallback_config = resolve_scene_generation_configs(db, scene_key)
         configs_to_try: list[tuple[ExternalApiConfig, bool]] = [(primary_config, False)]
         if backup_config is not None:
             configs_to_try.append((backup_config, True))
+        if fallback_config is not None:
+            configs_to_try.append((fallback_config, True))
 
         last_error_message = ""
         last_http_status: int | None = None
@@ -732,7 +734,7 @@ def _call_gemini_api(
 
             last_error_message = _clip_error_message(error_message or "生图失败")
             last_http_status = http_status_code
-            if is_fallback or backup_config is None:
+            if attempt_index >= len(configs_to_try):
                 break
 
         return ApiCallResult(

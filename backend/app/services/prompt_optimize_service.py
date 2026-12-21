@@ -164,7 +164,7 @@ def optimize_prompt(
     if not normalized_style_prompt:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="提示词风格内容不能为空")
 
-    primary_config, backup_config = resolve_scene_generation_configs(db, SCENE_PROMPT_OPTIMIZE)
+    primary_config, backup_config, _fallback_config = resolve_scene_generation_configs(db, SCENE_PROMPT_OPTIMIZE)
     configs_to_try = _scene_configs_to_try(primary_config, backup_config)
     credit_cost = get_scene_credit_cost(db, SCENE_PROMPT_OPTIMIZE)
 

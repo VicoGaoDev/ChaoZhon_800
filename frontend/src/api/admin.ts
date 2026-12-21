@@ -549,6 +549,7 @@ export function updateExternalApiSceneBinding(
   payload: {
     api_config_id: number | null;
     backup_api_config_id: number | null;
+    fallback_api_config_id: number | null;
     credit_cost: number;
     estimated_seconds: number;
     resolution_credit_costs_json: string;

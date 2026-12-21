@@ -62,8 +62,8 @@ export function confirmChatMessageGenerate(
   return client.post(`/chat/sessions/${sessionId}/messages/${messageId}/generate`, payload);
 }
 
-/** 对话发送会同步等待上游模型，需覆盖后端 AI_TIMEOUT（默认 600s） */
-const CHAT_SEND_TIMEOUT_MS = 630_000;
+/** 对话发送会同步等待上游模型，需覆盖后端 AI_TIMEOUT（默认 900s） */
+const CHAT_SEND_TIMEOUT_MS = 930_000;
 const BASE = import.meta.env.VITE_API_BASE_URL || "";
 const DEV_STREAM_BASE = import.meta.env.DEV ? "http://127.0.0.1:8000" : "";
 

@@ -627,6 +627,16 @@ def delete_config(db: Session, config_id: int) -> None:
         .filter(ExternalApiSceneBinding.api_config_id == config.id)
         .update({"api_config_id": None}, synchronize_session=False)
     )
+    (
+        db.query(ExternalApiSceneBinding)
+        .filter(ExternalApiSceneBinding.backup_api_config_id == config.id)
+        .update({"backup_api_config_id": None}, synchronize_session=False)
+    )
+    (
+        db.query(ExternalApiSceneBinding)
+        .filter(ExternalApiSceneBinding.fallback_api_config_id == config.id)
+        .update({"fallback_api_config_id": None}, synchronize_session=False)
+    )
     db.delete(config)
     db.commit()
 
@@ -889,6 +899,43 @@ def require_scene_config(db: Session, scene_key: str) -> ExternalApiConfig:
             detail=f"场景 {scene_key} 当前绑定的接口已停用，请联系超级管理员调整绑定",
         )
     return config
+
+
+def resolve_scene_generation_configs(
+    db: Session,
+    scene_key: str,
+) -> tuple[ExternalApiConfig, ExternalApiConfig | None, ExternalApiConfig | None]:
+    config = require_scene_config(db, scene_key)
+    binding = (
+        db.query(ExternalApiSceneBinding)
+        .filter(
+            ExternalApiSceneBinding.scene_key == scene_key,
+            ExternalApiSceneBinding.is_deleted.is_(False),
+        )
+        .first()
+    )
+    backup_config: ExternalApiConfig | None = None
+    fallback_config: ExternalApiConfig | None = None
+    if binding and binding.backup_api_config_id and binding.backup_api_config_id != binding.api_config_id:
+        try:
+            candidate = get_config_or_404(db, binding.backup_api_config_id)
+        except HTTPException:
+            candidate = None
+        if candidate and candidate.status == "enabled":
+            backup_config = candidate
+    if (
+        binding
+        and binding.fallback_api_config_id
+        and binding.fallback_api_config_id != binding.api_config_id
+        and binding.fallback_api_config_id != binding.backup_api_config_id
+    ):
+        try:
+            candidate = get_config_or_404(db, binding.fallback_api_config_id)
+        except HTTPException:
+            candidate = None
+        if candidate and candidate.status == "enabled":
+            fallback_config = candidate
+    return config, backup_config, fallback_config
 
 
 def render_config(config: ExternalApiConfig, variables: dict[str, Any]) -> RenderedExternalApiConfig:

@@ -308,6 +308,7 @@ class ExternalApiSceneBindingCreate(BaseModel):
     custom_size_step: int = 8
     api_config_id: int | None = None
     backup_api_config_id: int | None = None
+    fallback_api_config_id: int | None = None
     display_name: str = ""
     subtitle: str = ""
     credit_cost: int
@@ -410,6 +411,7 @@ class ExternalApiSceneBindingCreate(BaseModel):
 class ExternalApiSceneBindingUpdate(BaseModel):
     api_config_id: int | None = None
     backup_api_config_id: int | None = None
+    fallback_api_config_id: int | None = None
     display_name: str = ""
     subtitle: str = ""
     credit_cost: int
@@ -567,6 +569,10 @@ class ExternalApiSceneBindingOut(BaseModel):
     backup_api_config_name: str = ""
     backup_api_group_name: str = ""
     backup_api_status: StatusType | None = None
+    fallback_api_config_id: int | None = None
+    fallback_api_config_name: str = ""
+    fallback_api_group_name: str = ""
+    fallback_api_status: StatusType | None = None
     credit_cost: int
     estimated_seconds: int = DEFAULT_ESTIMATED_SECONDS
     max_reference_images: int

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, watch } from "vue";
+import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { message, Modal } from "ant-design-vue";
 import {
   DeleteOutlined,
@@ -43,7 +43,14 @@ import type {
   ExternalApiSceneType,
 } from "@/types";
 
-type ConfigUsageRole = "primary" | "backup";
+type ConfigUsageRole = "primary" | "backup" | "fallback";
+type ApiBindingSlot = ConfigUsageRole;
+
+const API_BINDING_SLOT_INDEX: Record<ApiBindingSlot, 0 | 1 | 2> = {
+  primary: 0,
+  backup: 1,
+  fallback: 2,
+};
 
 type ConfigUsageScene = {
   scene_key: string;
@@ -85,6 +92,13 @@ const loading = ref(false);
 const saving = ref(false);
 const testing = ref(false);
 const bindingSavingKey = ref("");
+const bindingSwapAction = ref<"" | "primary" | "fallback">("");
+const apiDragSource = ref<{ sceneKey: string; slot: ApiBindingSlot } | null>(null);
+const apiDragOverSlot = ref<{ sceneKey: string; slot: ApiBindingSlot } | null>(null);
+const apiSwapAnimatingSlots = ref<{ sceneKey: string; from: ApiBindingSlot; to: ApiBindingSlot } | null>(null);
+const bindingSelectEpoch = ref(0);
+const activeSwapGhosts = new Set<HTMLElement>();
+const BINDING_SWAP_ANIMATION_MS = 420;
 const bindingCreating = ref(false);
 const sceneMetaSaving = ref(false);
 const modalOpen = ref(false);
@@ -122,8 +136,10 @@ const SCENE_TYPE_ORDER: ExternalApiSceneType[] = [
 const bindingColumns = [
   { title: "场景", key: "scene", width: 196, ellipsis: true },
   { title: "主接口", key: "bind", width: 400, ellipsis: true },
-  { title: "互换", key: "swap", width: 64 },
+  { title: "互换", key: "swap", width: 44 },
   { title: "备用接口", key: "backup", width: 400, ellipsis: true },
+  { title: "互换", key: "swapFallback", width: 44 },
+  { title: "兜底接口", key: "fallback", width: 400, ellipsis: true },
   { title: "积分", key: "credit", width: 128 },
   { title: "平均耗时", key: "estimate", width: 140 },
   { title: "排序", key: "sort", width: 72 },
@@ -156,6 +172,7 @@ const sceneForm = reactive<ExternalApiSceneBindingCreatePayload>({
   custom_size_step: 8,
   api_config_id: null,
   backup_api_config_id: null,
+  fallback_api_config_id: null,
   display_name: "",
   subtitle: "",
   credit_cost: 4,
@@ -268,6 +285,7 @@ const configUsageMap = computed(() => {
   for (const binding of sceneBindings.value) {
     appendUsage(binding.api_config_id, binding, "primary");
     appendUsage(binding.backup_api_config_id, binding, "backup");
+    appendUsage(binding.fallback_api_config_id, binding, "fallback");
   }
   return map;
 });
@@ -281,6 +299,8 @@ const filteredSceneBindings = computed(() => sceneBindings.value.filter((item) =
     item.display_name,
     item.scene_description,
     item.api_config_name,
+    item.backup_api_config_name,
+    item.fallback_api_config_name,
   )) return false;
   return true;
 }));
@@ -358,7 +378,7 @@ function configUsageLabel(configId: number) {
 }
 
 function configUsageRoleLabel(roles: ConfigUsageRole[]) {
-  return roles.map((role) => (role === "primary" ? "主接口" : "备用接口")).join(" / ");
+  return roles.map((role) => (role === "primary" ? "主接口" : role === "backup" ? "备用接口" : "兜底接口")).join(" / ");
 }
 
 function configUsageSceneName(scene: ConfigUsageScene) {
@@ -467,6 +487,7 @@ function resetSceneForm() {
   sceneForm.custom_size_step = 8;
   sceneForm.api_config_id = null;
   sceneForm.backup_api_config_id = null;
+  sceneForm.fallback_api_config_id = null;
   sceneForm.display_name = "";
   sceneForm.subtitle = "";
   sceneForm.credit_cost = 4;
@@ -634,15 +655,19 @@ function validateResolutionCreditCostsJson(raw: string, label: string) {
   }
 }
 
+async function refreshExternalApiData() {
+  const [configRows, bindingRows] = await Promise.all([
+    listExternalApiConfigs(),
+    listExternalApiSceneBindings(),
+  ]);
+  configs.value = configRows;
+  sceneBindings.value = bindingRows;
+}
+
 async function load() {
   loading.value = true;
   try {
-    const [configRows, bindingRows] = await Promise.all([
-      listExternalApiConfigs(),
-      listExternalApiSceneBindings(),
-    ]);
-    configs.value = configRows;
-    sceneBindings.value = bindingRows;
+    await refreshExternalApiData();
   } catch (err: any) {
     message.error(err.response?.data?.detail || "获取接口管理数据失败");
   } finally {
@@ -651,6 +676,12 @@ async function load() {
 }
 
 onMounted(load);
+onUnmounted(() => {
+  stopApiPointerDrag();
+  activeSwapGhosts.forEach((ghost) => ghost.remove());
+  activeSwapGhosts.clear();
+  document.body.classList.remove("binding-slot-dragging");
+});
 
 function openCreate() {
   resetForm();
@@ -679,6 +710,7 @@ function openCopyScene(record: ExternalApiSceneBinding) {
   sceneForm.custom_size_step = Number(record.custom_size_step || 8);
   sceneForm.api_config_id = record.api_config_id ?? null;
   sceneForm.backup_api_config_id = record.backup_api_config_id ?? null;
+  sceneForm.fallback_api_config_id = record.fallback_api_config_id ?? null;
   sceneForm.display_name = record.display_name || "";
   sceneForm.subtitle = record.subtitle || "";
   sceneForm.credit_cost = Number(record.credit_cost || 0);
@@ -776,6 +808,7 @@ function buildSceneTemplateData(record: ExternalApiSceneBinding): ExternalApiSce
     custom_size_step: Number(record.custom_size_step || 8),
     api_config_id: record.api_config_id ?? null,
     backup_api_config_id: record.backup_api_config_id ?? null,
+    fallback_api_config_id: record.fallback_api_config_id ?? null,
     display_name: record.display_name || "",
     subtitle: record.subtitle || "",
     credit_cost: Number(record.credit_cost || 0),
@@ -853,6 +886,7 @@ function applyImportedSceneData(data: Record<string, unknown>) {
   sceneForm.custom_size_step = normalizeNumberValue(data.custom_size_step, sceneForm.custom_size_step);
   sceneForm.api_config_id = normalizeNullableNumberValue(data.api_config_id);
   sceneForm.backup_api_config_id = normalizeNullableNumberValue(data.backup_api_config_id);
+  sceneForm.fallback_api_config_id = normalizeNullableNumberValue(data.fallback_api_config_id);
   sceneForm.display_name = normalizeStringValue(data.display_name, sceneForm.display_name);
   sceneForm.subtitle = normalizeStringValue(data.subtitle, sceneForm.subtitle);
   sceneForm.credit_cost = normalizeNumberValue(data.credit_cost, sceneForm.credit_cost);
@@ -1036,20 +1070,23 @@ async function handleBindingChange(
   payload: {
     api_config_id: number | null;
     backup_api_config_id: number | null;
+    fallback_api_config_id: number | null;
     credit_cost: number;
     estimated_seconds: number;
     resolution_credit_costs_json: string;
     display_name: string;
     subtitle: string;
   },
-) {
+): Promise<boolean> {
   bindingSavingKey.value = sceneKey;
   try {
     await updateExternalApiSceneBinding(sceneKey, payload);
     message.success("场景绑定已更新");
-    await load();
+    await refreshExternalApiData();
+    return true;
   } catch (err: any) {
     message.error(err.response?.data?.detail || "更新绑定失败");
+    return false;
   } finally {
     bindingSavingKey.value = "";
   }
@@ -1066,15 +1103,285 @@ function handleSwapBinding(record: ExternalApiSceneBinding) {
     message.warning("请先绑定主接口或备用接口后再互换");
     return;
   }
-  void handleBindingChange(record.scene_key, buildBindingPayload(record, {
-    api_config_id: record.backup_api_config_id ?? null,
-    backup_api_config_id: record.api_config_id ?? null,
+  bindingSwapAction.value = "primary";
+  void animateAndSaveBindingSwap(record, "primary", "backup").finally(() => {
+    bindingSwapAction.value = "";
+  });
+}
+
+function canSwapFallbackBinding(record: ExternalApiSceneBinding) {
+  const backupId = record.backup_api_config_id ?? null;
+  const fallbackId = record.fallback_api_config_id ?? null;
+  return backupId !== fallbackId && (backupId != null || fallbackId != null);
+}
+
+function bindingSlotIds(record: ExternalApiSceneBinding) {
+  return [
+    record.api_config_id ?? null,
+    record.backup_api_config_id ?? null,
+    record.fallback_api_config_id ?? null,
+  ];
+}
+
+function isApiSlotDragging(record: ExternalApiSceneBinding, slot: ApiBindingSlot) {
+  return apiDragSource.value?.sceneKey === record.scene_key && apiDragSource.value.slot === slot;
+}
+
+function isApiSlotDragOver(record: ExternalApiSceneBinding, slot: ApiBindingSlot) {
+  return apiDragOverSlot.value?.sceneKey === record.scene_key && apiDragOverSlot.value.slot === slot;
+}
+
+type ApiPointerDragSession = {
+  record: ExternalApiSceneBinding;
+  slot: ApiBindingSlot;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  active: boolean;
+  ghost: HTMLElement | null;
+};
+
+let apiPointerDrag: ApiPointerDragSession | null = null;
+
+function isBindingSelectLocked(record: ExternalApiSceneBinding) {
+  return apiDragSource.value?.sceneKey === record.scene_key;
+}
+
+function stopApiPointerDrag() {
+  window.removeEventListener("pointermove", handleApiPointerMove);
+  window.removeEventListener("pointerup", handleApiPointerUp);
+  window.removeEventListener("pointercancel", handleApiPointerUp);
+  window.removeEventListener("click", suppressDragClick, true);
+}
+
+function suppressDragClick(event: MouseEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  window.removeEventListener("click", suppressDragClick, true);
+}
+
+function handleApiPointerDown(record: ExternalApiSceneBinding, slot: ApiBindingSlot, event: PointerEvent) {
+  if (event.button !== 0) return;
+  if (bindingSavingKey.value === record.scene_key) return;
+  if (apiSwapAnimatingSlots.value?.sceneKey === record.scene_key) return;
+  apiPointerDrag = {
+    record,
+    slot,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+    ghost: null,
+  };
+  window.addEventListener("pointermove", handleApiPointerMove);
+  window.addEventListener("pointerup", handleApiPointerUp);
+  window.addEventListener("pointercancel", handleApiPointerUp);
+}
+
+function handleApiPointerMove(event: PointerEvent) {
+  const session = apiPointerDrag;
+  if (!session || event.pointerId !== session.pointerId) return;
+  const dx = event.clientX - session.startX;
+  const dy = event.clientY - session.startY;
+  if (!session.active) {
+    if (Math.hypot(dx, dy) < 6) return;
+    const cell = findBindingSlotCell(session.record.scene_key, session.slot);
+    if (!cell) return;
+    session.ghost = cloneBindingSlotGhost(cell, cell.getBoundingClientRect());
+    document.body.append(session.ghost);
+    session.active = true;
+    apiDragSource.value = { sceneKey: session.record.scene_key, slot: session.slot };
+    apiDragOverSlot.value = null;
+    document.body.classList.add("binding-slot-dragging");
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.addEventListener("click", suppressDragClick, true);
+  }
+  if (!session.ghost) return;
+  session.ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+  const hit = bindingSlotFromPoint(event.clientX, event.clientY, session.record.scene_key);
+  if (hit && hit !== session.slot) {
+    if (apiDragOverSlot.value?.slot !== hit) apiDragOverSlot.value = { sceneKey: session.record.scene_key, slot: hit };
+    return;
+  }
+  if (apiDragOverSlot.value) apiDragOverSlot.value = null;
+}
+
+function handleApiPointerUp(event: PointerEvent) {
+  const session = apiPointerDrag;
+  if (!session || event.pointerId !== session.pointerId) return;
+  apiPointerDrag = null;
+  stopApiPointerDrag();
+  document.body.classList.remove("binding-slot-dragging");
+  const target = session.active ? bindingSlotFromPoint(event.clientX, event.clientY, session.record.scene_key) : null;
+  const ghost = session.ghost;
+  apiDragSource.value = null;
+  apiDragOverSlot.value = null;
+  if (session.active) bindingSelectEpoch.value += 1;
+  if (!session.active || !target || target === session.slot) {
+    releaseSwapGhost(ghost);
+    return;
+  }
+  void animateAndSaveBindingSwap(session.record, session.slot, target, ghost);
+}
+
+function findBindingSlotCell(sceneKey: string, slot: ApiBindingSlot) {
+  const marker = `${sceneKey}:${slot}`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return document.querySelector<HTMLElement>(`[data-binding-slot="${marker}"]`);
+}
+
+function bindingSlotFromPoint(x: number, y: number, sceneKey: string): ApiBindingSlot | null {
+  const prefix = `${sceneKey}:`;
+  for (const element of document.elementsFromPoint(x, y)) {
+    if (!(element instanceof Element)) continue;
+    const slotEl = element.closest<HTMLElement>("[data-binding-slot]");
+    const marker = slotEl?.dataset.bindingSlot || "";
+    if (!marker.startsWith(prefix)) continue;
+    const slot = marker.slice(prefix.length);
+    if (slot === "primary" || slot === "backup" || slot === "fallback") return slot;
+  }
+  return null;
+}
+
+function isApiSlotSwapHidden(record: ExternalApiSceneBinding, slot: ApiBindingSlot) {
+  const animating = apiSwapAnimatingSlots.value;
+  return !!animating && animating.sceneKey === record.scene_key && (animating.from === slot || animating.to === slot);
+}
+
+function releaseSwapGhost(ghost: HTMLElement | null | undefined) {
+  if (!ghost) return;
+  ghost.remove();
+  activeSwapGhosts.delete(ghost);
+}
+
+function cloneBindingSlotGhost(cell: HTMLElement, rect: DOMRect) {
+  const ghost = cell.cloneNode(true) as HTMLElement;
+  ghost.classList.remove("is-dragging", "is-drag-over", "is-swap-hidden");
+  ghost.classList.add("binding-swap-ghost");
+  ghost.style.left = `${rect.left}px`;
+  ghost.style.top = `${rect.top}px`;
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  ghost.style.visibility = "visible";
+  ghost.style.opacity = "1";
+  ghost.style.margin = "0";
+  ghost.style.transform = "translate3d(0, 0, 0)";
+  activeSwapGhosts.add(ghost);
+  return ghost;
+}
+
+function readGhostTranslate(ghost: HTMLElement) {
+  const match = /translate3d\(([-\d.]+)px,\s*([-.\d]+)px/.exec(ghost.style.transform);
+  if (!match) return { x: 0, y: 0 };
+  return { x: Number(match[1]) || 0, y: Number(match[2]) || 0 };
+}
+
+function playBindingSwapAnimation(sourceEl: HTMLElement, targetEl: HTMLElement, flyingGhost?: HTMLElement | null) {
+  const sourceRect = sourceEl.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
+  const dx = targetRect.left - sourceRect.left;
+  const dy = targetRect.top - sourceRect.top;
+  const lift = Math.min(18, Math.max(10, Math.abs(dx) * 0.05));
+  const sourceGhost = flyingGhost ?? cloneBindingSlotGhost(sourceEl, sourceRect);
+  if (!flyingGhost) document.body.append(sourceGhost);
+  const start = readGhostTranslate(sourceGhost);
+  const targetGhost = cloneBindingSlotGhost(targetEl, targetRect);
+  document.body.append(targetGhost);
+  const easing = "cubic-bezier(0.22, 0.8, 0.24, 1)";
+  const sourceAnimation = sourceGhost.animate([
+    { transform: `translate3d(${start.x}px, ${start.y}px, 0) scale(1)`, offset: 0 },
+    { transform: `translate3d(${(start.x + dx) / 2}px, ${(start.y + dy) / 2 - lift}px, 0) scale(1.03)`, offset: 0.5 },
+    { transform: `translate3d(${dx}px, ${dy}px, 0) scale(1)`, offset: 1 },
+  ], { duration: BINDING_SWAP_ANIMATION_MS, easing, fill: "forwards" });
+  const targetAnimation = targetGhost.animate([
+    { transform: "translate3d(0, 0, 0) scale(1)", offset: 0 },
+    { transform: `translate3d(${dx * -0.5}px, ${dy * -0.5 + lift}px, 0) scale(0.98)`, offset: 0.5 },
+    { transform: `translate3d(${-dx}px, ${-dy}px, 0) scale(1)`, offset: 1 },
+  ], { duration: BINDING_SWAP_ANIMATION_MS, easing, fill: "forwards" });
+  const finished = Promise.all([sourceAnimation.finished, targetAnimation.finished]).then(() => undefined);
+  return {
+    finished,
+    cleanup() {
+      releaseSwapGhost(sourceGhost);
+      releaseSwapGhost(targetGhost);
+    },
+  };
+}
+
+function patchBindingSlots(sceneKey: string, ids: Array<number | null>) {
+  sceneBindings.value = sceneBindings.value.map((item) => (
+    item.scene_key === sceneKey
+      ? {
+          ...item,
+          api_config_id: ids[0],
+          backup_api_config_id: ids[1],
+          fallback_api_config_id: ids[2],
+        }
+      : item
+  ));
+}
+
+async function animateAndSaveBindingSwap(
+  record: ExternalApiSceneBinding,
+  fromSlot: ApiBindingSlot,
+  toSlot: ApiBindingSlot,
+  flyingGhost?: HTMLElement | null,
+) {
+  const ids = bindingSlotIds(record);
+  const from = API_BINDING_SLOT_INDEX[fromSlot];
+  const to = API_BINDING_SLOT_INDEX[toSlot];
+  if (from === to || ids[from] === ids[to]) {
+    releaseSwapGhost(flyingGhost);
+    return;
+  }
+  const next = ids.slice();
+  next[from] = ids[to];
+  next[to] = ids[from];
+  const sourceEl = findBindingSlotCell(record.scene_key, fromSlot);
+  const targetEl = findBindingSlotCell(record.scene_key, toSlot);
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  apiSwapAnimatingSlots.value = { sceneKey: record.scene_key, from: fromSlot, to: toSlot };
+  const animation = sourceEl && targetEl && !reduceMotion
+    ? playBindingSwapAnimation(sourceEl, targetEl, flyingGhost)
+    : null;
+  if (!animation) releaseSwapGhost(flyingGhost);
+  patchBindingSlots(record.scene_key, next);
+  const saved = handleBindingChange(record.scene_key, buildBindingPayload(record, {
+    api_config_id: next[0],
+    backup_api_config_id: next[1],
+    fallback_api_config_id: next[2],
   }));
+  try {
+    await animation?.finished;
+  } finally {
+    if (apiSwapAnimatingSlots.value?.sceneKey === record.scene_key) apiSwapAnimatingSlots.value = null;
+    await nextTick();
+    animation?.cleanup();
+  }
+  const ok = await saved;
+  if (!ok) {
+    try {
+      await refreshExternalApiData();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || "获取接口管理数据失败");
+    }
+  }
+}
+
+function handleSwapFallbackBinding(record: ExternalApiSceneBinding) {
+  if (!canSwapFallbackBinding(record)) {
+    message.warning("请先绑定备用接口或兜底接口后再互换");
+    return;
+  }
+  bindingSwapAction.value = "fallback";
+  void animateAndSaveBindingSwap(record, "backup", "fallback").finally(() => {
+    bindingSwapAction.value = "";
+  });
 }
 
 function buildBindingPayload(record: ExternalApiSceneBinding, overrides: Partial<{
   api_config_id: number | null;
   backup_api_config_id: number | null;
+  fallback_api_config_id: number | null;
   credit_cost: number;
   estimated_seconds: number;
   resolution_credit_costs_json: string;
@@ -1084,6 +1391,7 @@ function buildBindingPayload(record: ExternalApiSceneBinding, overrides: Partial
   return {
     api_config_id: overrides.api_config_id !== undefined ? overrides.api_config_id : (record.api_config_id ?? null),
     backup_api_config_id: overrides.backup_api_config_id !== undefined ? overrides.backup_api_config_id : (record.backup_api_config_id ?? null),
+    fallback_api_config_id: overrides.fallback_api_config_id !== undefined ? overrides.fallback_api_config_id : (record.fallback_api_config_id ?? null),
     credit_cost: overrides.credit_cost ?? record.credit_cost,
     estimated_seconds: overrides.estimated_seconds ?? record.estimated_seconds ?? DEFAULT_GENERATION_ESTIMATE_SECONDS,
     resolution_credit_costs_json: overrides.resolution_credit_costs_json ?? record.resolution_credit_costs_json ?? DEFAULT_RESOLUTION_CREDIT_COSTS_JSON,
@@ -1147,6 +1455,7 @@ async function handleCreateScene() {
       custom_size_step: Number(sceneForm.custom_size_step),
       api_config_id: sceneForm.api_config_id ?? null,
       backup_api_config_id: sceneForm.backup_api_config_id ?? null,
+      fallback_api_config_id: sceneForm.fallback_api_config_id ?? null,
       display_name: sceneForm.display_name.trim(),
       subtitle: sceneForm.subtitle.trim(),
       credit_cost: Number(sceneForm.credit_cost || 0),
@@ -1444,7 +1753,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
           class="warm-alert"
           type="info"
           show-icon
-          message="按场景类型分组。主接口分组只过滤列表，不会限制可选接口。显示文案请用行内菜单编辑。"
+          message="按场景类型分组。拖动整块接口可与另外两个位置互换，其余位置保持不动。主接口分组只过滤列表，不会限制可选接口。显示文案请用行内菜单编辑。"
           style="margin-bottom: 16px"
         />
 
@@ -1462,7 +1771,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                 :data-source="block.items"
                 :pagination="false"
                 table-layout="fixed"
-                :scroll="{ x: 1316 }"
+                :scroll="{ x: 1880 }"
                 :row-class-name="sceneRowClassName"
               >
                 <template #bodyCell="{ column, record }">
@@ -1479,9 +1788,17 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                     </a-space>
                   </template>
                   <template v-else-if="column.key === 'bind'">
-                    <div class="binding-api-cell">
+                    <div
+                      class="binding-api-cell"
+                      :data-binding-slot="`${record.scene_key}:primary`"
+                      title="拖到另一个接口上即可互换，其余位置不变"
+                      :class="{ 'is-dragging': isApiSlotDragging(record, 'primary'), 'is-drag-over': isApiSlotDragOver(record, 'primary'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'primary') }"
+                      @pointerdown="handleApiPointerDown(record, 'primary', $event)"
+                    >
                     <a-select
+                      :key="`${record.scene_key}:primary:${bindingSelectEpoch}`"
                       :value="record.api_config_id ?? undefined"
+                      :open="isBindingSelectLocked(record) ? false : undefined"
                       class="warm-select"
                       popup-class-name="binding-api-select-dropdown"
                       allow-clear
@@ -1509,19 +1826,27 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       <a-tooltip title="互换主备接口">
                         <a-button
                           size="small"
-                          class="api-secondary-btn api-icon-btn"
+                          class="api-secondary-btn api-icon-btn binding-swap-btn"
                           :icon="h(SwapOutlined)"
                           :disabled="!canSwapBinding(record) || bindingSavingKey === record.scene_key"
-                          :loading="bindingSavingKey === record.scene_key"
+                          :loading="bindingSavingKey === record.scene_key && bindingSwapAction === 'primary'"
                           @click="handleSwapBinding(record)"
                         />
                       </a-tooltip>
                     </div>
                   </template>
                   <template v-else-if="column.key === 'backup'">
-                    <div class="binding-api-cell">
+                    <div
+                      class="binding-api-cell"
+                      :data-binding-slot="`${record.scene_key}:backup`"
+                      title="拖到另一个接口上即可互换，其余位置不变"
+                      :class="{ 'is-dragging': isApiSlotDragging(record, 'backup'), 'is-drag-over': isApiSlotDragOver(record, 'backup'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'backup') }"
+                      @pointerdown="handleApiPointerDown(record, 'backup', $event)"
+                    >
                     <a-select
+                      :key="`${record.scene_key}:backup:${bindingSelectEpoch}`"
                       :value="toBackupApiSelectValue(record.backup_api_config_id)"
+                      :open="isBindingSelectLocked(record) ? false : undefined"
                       class="warm-select"
                       popup-class-name="binding-api-select-dropdown"
                       allow-clear
@@ -1530,6 +1855,57 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       placeholder="请选择备用接口"
                       :loading="bindingSavingKey === record.scene_key"
                       @change="(value: number | string | undefined) => handleBindingChange(record.scene_key, buildBindingPayload(record, { backup_api_config_id: fromBackupApiSelectValue(value) }))"
+                    >
+                      <a-select-option :value="EMPTY_BACKUP_API_OPTION" label="无">
+                        无
+                      </a-select-option>
+                      <a-select-opt-group v-for="group in bindingOptionGroups" :key="group.group" :label="group.group">
+                        <a-select-option
+                          v-for="option in group.options"
+                          :key="option.value"
+                          :value="option.value"
+                          :label="option.label"
+                        >
+                          {{ option.label }}
+                        </a-select-option>
+                      </a-select-opt-group>
+                    </a-select>
+                    </div>
+                  </template>
+                  <template v-else-if="column.key === 'swapFallback'">
+                    <div class="binding-swap-cell">
+                      <a-tooltip title="互换备用与兜底接口">
+                        <a-button
+                          size="small"
+                          class="api-secondary-btn api-icon-btn binding-swap-btn"
+                          :icon="h(SwapOutlined)"
+                          :disabled="!canSwapFallbackBinding(record) || bindingSavingKey === record.scene_key"
+                          :loading="bindingSavingKey === record.scene_key && bindingSwapAction === 'fallback'"
+                          @click="handleSwapFallbackBinding(record)"
+                        />
+                      </a-tooltip>
+                    </div>
+                  </template>
+                  <template v-else-if="column.key === 'fallback'">
+                    <div
+                      class="binding-api-cell"
+                      :data-binding-slot="`${record.scene_key}:fallback`"
+                      title="拖到另一个接口上即可互换，其余位置不变"
+                      :class="{ 'is-dragging': isApiSlotDragging(record, 'fallback'), 'is-drag-over': isApiSlotDragOver(record, 'fallback'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'fallback') }"
+                      @pointerdown="handleApiPointerDown(record, 'fallback', $event)"
+                    >
+                    <a-select
+                      :key="`${record.scene_key}:fallback:${bindingSelectEpoch}`"
+                      :value="toBackupApiSelectValue(record.fallback_api_config_id)"
+                      :open="isBindingSelectLocked(record) ? false : undefined"
+                      class="warm-select"
+                      popup-class-name="binding-api-select-dropdown"
+                      allow-clear
+                      show-search
+                      option-filter-prop="label"
+                      placeholder="请选择兜底接口"
+                      :loading="bindingSavingKey === record.scene_key"
+                      @change="(value: number | string | undefined) => handleBindingChange(record.scene_key, buildBindingPayload(record, { fallback_api_config_id: fromBackupApiSelectValue(value) }))"
                     >
                       <a-select-option :value="EMPTY_BACKUP_API_OPTION" label="无">
                         无
@@ -1852,6 +2228,33 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
             option-filter-prop="label"
             placeholder="可选，主接口生成失败时自动切换"
             @update:value="(value: number | string | undefined) => { sceneForm.backup_api_config_id = fromBackupApiSelectValue(value); }"
+          >
+            <a-select-option :value="EMPTY_BACKUP_API_OPTION" label="无">
+              无
+            </a-select-option>
+            <a-select-opt-group v-for="group in bindingOptionGroups" :key="group.group" :label="group.group">
+              <a-select-option
+                v-for="option in group.options"
+                :key="option.value"
+                :value="option.value"
+                :label="option.label"
+              >
+                {{ option.label }}
+              </a-select-option>
+            </a-select-opt-group>
+          </a-select>
+        </a-form-item>
+
+        <a-form-item label="兜底接口">
+          <a-select
+            :value="toBackupApiSelectValue(sceneForm.fallback_api_config_id)"
+            class="warm-select"
+            popup-class-name="binding-api-select-dropdown"
+            allow-clear
+            show-search
+            option-filter-prop="label"
+            placeholder="可选，主接口和备用接口都失败时自动切换"
+            @update:value="(value: number | string | undefined) => { sceneForm.fallback_api_config_id = fromBackupApiSelectValue(value); }"
           >
             <a-select-option :value="EMPTY_BACKUP_API_OPTION" label="无">
               无
@@ -2667,18 +3070,62 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 .scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(2)),
 .scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(2)),
 .scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(4)),
-.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(4)) {
+.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(4)),
+.scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(6)),
+.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(6)) {
   width: 400px;
   min-width: 400px;
   max-width: 400px;
 }
 
+.scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(3)),
+.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(3)),
+.scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(5)),
+.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(5)) {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  padding-left: 2px;
+  padding-right: 2px;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .binding-api-cell {
+  display: flex;
+  align-items: center;
   width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  cursor: grab;
+}
+
+.binding-api-cell :deep(.ant-select-selector),
+.binding-api-cell :deep(.ant-select-selection-item),
+.binding-api-cell :deep(.ant-select-selection-placeholder),
+.binding-api-cell :deep(.ant-select-selection-search-input) {
+  cursor: grab;
+}
+
+.binding-api-cell :deep(.ant-select-clear) {
+  cursor: pointer;
+}
+
+.binding-api-cell.is-dragging,
+.binding-api-cell.is-swap-hidden {
+  visibility: hidden;
+}
+
+.binding-api-cell.is-drag-over {
+  visibility: visible;
+  background: color-mix(in srgb, #f3d7a0 46%, transparent);
+  box-shadow: inset 0 0 0 1px #d4a15a;
 }
 
 .binding-api-cell :deep(.ant-select) {
-  width: 100%;
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .scene-title {
@@ -2703,6 +3150,12 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.binding-swap-btn {
+  width: 28px;
+  min-width: 28px;
+  padding-inline: 0;
 }
 
 .doc-block {
@@ -2746,6 +3199,20 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 </style>
 
 <style>
+.binding-swap-ghost {
+  position: fixed;
+  z-index: 2000;
+  box-sizing: border-box;
+  box-shadow: 0 12px 28px rgba(93, 69, 38, 0.18);
+  pointer-events: none;
+}
+
+body.binding-slot-dragging,
+body.binding-slot-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
 .binding-api-select-dropdown .ant-select-item-group {
   margin-top: 2px;
   padding-top: 8px;

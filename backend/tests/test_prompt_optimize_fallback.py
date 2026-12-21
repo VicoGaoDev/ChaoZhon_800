@@ -98,7 +98,7 @@ class PromptOptimizeFallbackTests(unittest.TestCase):
         with (
             patch(
                 "app.services.prompt_optimize_service.resolve_scene_generation_configs",
-                return_value=(primary, backup),
+                return_value=(primary, backup, None),
             ),
             patch("app.services.prompt_optimize_service.get_scene_credit_cost", return_value=1),
             patch("app.services.prompt_optimize_service.get_user_credit_balance", return_value=10),

@@ -519,6 +519,7 @@ def _serialize_scene_binding(
     binding: ExternalApiSceneBinding,
     config: ExternalApiConfig | None,
     backup_config: ExternalApiConfig | None = None,
+    fallback_config: ExternalApiConfig | None = None,
 ) -> ExternalApiSceneBindingOut:
     scene_label, scene_description = _resolve_scene_copy(binding)
     aspect_ratio_options_json, image_size_options_json, custom_size_options_json = _get_scene_option_json(
@@ -551,6 +552,10 @@ def _serialize_scene_binding(
         backup_api_config_name=backup_config.name if backup_config else "",
         backup_api_group_name=backup_config.group_name if backup_config else "",
         backup_api_status=backup_config.status if backup_config else None,
+        fallback_api_config_id=fallback_config.id if fallback_config else None,
+        fallback_api_config_name=fallback_config.name if fallback_config else "",
+        fallback_api_group_name=fallback_config.group_name if fallback_config else "",
+        fallback_api_status=fallback_config.status if fallback_config else None,
         credit_cost=binding.credit_cost,
         estimated_seconds=normalize_estimated_seconds(binding.estimated_seconds),
         max_reference_images=max(0, int(binding.max_reference_images or 0)),
@@ -675,6 +680,11 @@ def delete_config(db: Session, config_id: int) -> None:
         .filter(ExternalApiSceneBinding.backup_api_config_id == config.id)
         .update({"backup_api_config_id": None}, synchronize_session=False)
     )
+    (
+        db.query(ExternalApiSceneBinding)
+        .filter(ExternalApiSceneBinding.fallback_api_config_id == config.id)
+        .update({"fallback_api_config_id": None}, synchronize_session=False)
+    )
     db.delete(config)
     db.commit()
 
@@ -693,6 +703,7 @@ def list_scene_bindings(db: Session) -> list[ExternalApiSceneBindingOut]:
             binding,
             configs.get(binding.api_config_id) if binding.api_config_id else None,
             configs.get(binding.backup_api_config_id) if binding.backup_api_config_id else None,
+            configs.get(binding.fallback_api_config_id) if binding.fallback_api_config_id else None,
         )
         for binding in bindings
     ]
@@ -717,12 +728,24 @@ def _validate_scene_binding_configs(
     *,
     api_config_id: int | None,
     backup_api_config_id: int | None,
-) -> tuple[ExternalApiConfig | None, ExternalApiConfig | None]:
-    if api_config_id is not None and backup_api_config_id is not None and api_config_id == backup_api_config_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="主接口和备用接口不能绑定同一个接口")
+    fallback_api_config_id: int | None,
+) -> tuple[ExternalApiConfig | None, ExternalApiConfig | None, ExternalApiConfig | None]:
+    configured_ids = [
+        ("主接口", api_config_id),
+        ("备用接口", backup_api_config_id),
+        ("兜底接口", fallback_api_config_id),
+    ]
+    seen: dict[int, str] = {}
+    for label, config_id in configured_ids:
+        if config_id is None:
+            continue
+        if config_id in seen:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{seen[config_id]}和{label}不能绑定同一个接口")
+        seen[config_id] = label
     primary_config = _validate_enabled_binding_config(db, api_config_id, field_label="主接口")
     backup_config = _validate_enabled_binding_config(db, backup_api_config_id, field_label="备用接口")
-    return primary_config, backup_config
+    fallback_config = _validate_enabled_binding_config(db, fallback_api_config_id, field_label="兜底接口")
+    return primary_config, backup_config, fallback_config
 
 
 def list_public_task_scene_configs(db: Session) -> list[TaskSceneConfigOut]:
@@ -773,10 +796,11 @@ def create_scene_binding(
     if not body.scene_label.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="场景名称不能为空")
 
-    primary_config, backup_config = _validate_scene_binding_configs(
+    primary_config, backup_config, fallback_config = _validate_scene_binding_configs(
         db,
         api_config_id=body.api_config_id,
         backup_api_config_id=body.backup_api_config_id,
+        fallback_api_config_id=body.fallback_api_config_id,
     )
 
     binding = ExternalApiSceneBinding(
@@ -794,6 +818,7 @@ def create_scene_binding(
         status=body.status,
         api_config_id=body.api_config_id,
         backup_api_config_id=body.backup_api_config_id,
+        fallback_api_config_id=body.fallback_api_config_id,
         display_name=body.display_name,
         subtitle=body.subtitle,
         credit_cost=body.credit_cost,
@@ -807,7 +832,7 @@ def create_scene_binding(
     )
     db.add(binding)
     db.commit()
-    return _serialize_scene_binding(binding, primary_config, backup_config)
+    return _serialize_scene_binding(binding, primary_config, backup_config, fallback_config)
 
 
 def _require_custom_scene_binding(db: Session, scene_key: str) -> ExternalApiSceneBinding:
@@ -844,14 +869,16 @@ def set_scene_binding(
     if not binding:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="调用场景不存在")
 
-    primary_config, backup_config = _validate_scene_binding_configs(
+    primary_config, backup_config, fallback_config = _validate_scene_binding_configs(
         db,
         api_config_id=body.api_config_id,
         backup_api_config_id=body.backup_api_config_id,
+        fallback_api_config_id=body.fallback_api_config_id,
     )
 
     binding.api_config_id = body.api_config_id
     binding.backup_api_config_id = body.backup_api_config_id
+    binding.fallback_api_config_id = body.fallback_api_config_id
     binding.display_name = body.display_name
     binding.subtitle = body.subtitle
     binding.credit_cost = body.credit_cost
@@ -859,7 +886,7 @@ def set_scene_binding(
         binding.estimated_seconds = body.estimated_seconds
     binding.resolution_credit_costs_json = body.resolution_credit_costs_json
     db.commit()
-    return _serialize_scene_binding(binding, primary_config, backup_config)
+    return _serialize_scene_binding(binding, primary_config, backup_config, fallback_config)
 
 
 def update_scene_binding_meta(
@@ -900,7 +927,8 @@ def update_scene_binding_meta(
     db.commit()
     config = get_config_or_404(db, binding.api_config_id) if binding.api_config_id else None
     backup_config = get_config_or_404(db, binding.backup_api_config_id) if binding.backup_api_config_id else None
-    return _serialize_scene_binding(binding, config, backup_config)
+    fallback_config = get_config_or_404(db, binding.fallback_api_config_id) if binding.fallback_api_config_id else None
+    return _serialize_scene_binding(binding, config, backup_config, fallback_config)
 
 
 def set_scene_binding_status(
@@ -913,7 +941,8 @@ def set_scene_binding_status(
     db.commit()
     config = get_config_or_404(db, binding.api_config_id) if binding.api_config_id else None
     backup_config = get_config_or_404(db, binding.backup_api_config_id) if binding.backup_api_config_id else None
-    return _serialize_scene_binding(binding, config, backup_config)
+    fallback_config = get_config_or_404(db, binding.fallback_api_config_id) if binding.fallback_api_config_id else None
+    return _serialize_scene_binding(binding, config, backup_config, fallback_config)
 
 
 def delete_scene_binding(db: Session, scene_key: str) -> None:
@@ -923,6 +952,7 @@ def delete_scene_binding(db: Session, scene_key: str) -> None:
         binding.status = "disabled"
         binding.api_config_id = None
         binding.backup_api_config_id = None
+        binding.fallback_api_config_id = None
         db.commit()
         return
     db.delete(binding)
@@ -951,14 +981,14 @@ def get_scene_credit_cost(db: Session, scene_key: str, resolution: str = "") -> 
 
 
 def require_scene_config(db: Session, scene_key: str) -> ExternalApiConfig:
-    config, _backup_config = resolve_scene_generation_configs(db, scene_key)
+    config, _backup_config, _fallback_config = resolve_scene_generation_configs(db, scene_key)
     return config
 
 
 def resolve_scene_generation_configs(
     db: Session,
     scene_key: str,
-) -> tuple[ExternalApiConfig, ExternalApiConfig | None]:
+) -> tuple[ExternalApiConfig, ExternalApiConfig | None, ExternalApiConfig | None]:
     _ensure_scene_bindings(db)
     binding = (
         db.query(ExternalApiSceneBinding)
@@ -994,7 +1024,19 @@ def resolve_scene_generation_configs(
             candidate = None
         if candidate and candidate.status == "enabled":
             backup_config = candidate
-    return config, backup_config
+    fallback_config: ExternalApiConfig | None = None
+    if (
+        binding.fallback_api_config_id
+        and binding.fallback_api_config_id != binding.api_config_id
+        and binding.fallback_api_config_id != binding.backup_api_config_id
+    ):
+        try:
+            candidate = get_config_or_404(db, binding.fallback_api_config_id)
+        except HTTPException:
+            candidate = None
+        if candidate and candidate.status == "enabled":
+            fallback_config = candidate
+    return config, backup_config, fallback_config
 
 
 def render_config(config: ExternalApiConfig, variables: dict[str, Any]) -> RenderedExternalApiConfig:
