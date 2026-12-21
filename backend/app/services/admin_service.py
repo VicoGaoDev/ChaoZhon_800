@@ -29,6 +29,7 @@ from app.services.task_service import ENQUEUE_FAILURE_DESCRIPTION, TASK_FAILURE_
 from app.services.task_type_service import (
     TASK_TYPE_IMAGE_EDIT,
     TASK_TYPE_INPAINT,
+    TASK_TYPE_SMART_CUTOUT,
     TASK_TYPE_PROMPT_OPTIMIZE,
     TASK_TYPE_PROMPT_REVERSE,
     TASK_TYPE_TEXT_GENERATE,
@@ -1045,6 +1046,8 @@ def _task_query(
     if mode:
         if mode == TASK_TYPE_INPAINT:
             query = query.filter((Task.mode == "inpaint") | (Task.model == "inpaint"))
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            query = query.filter((Task.mode == "smart_cutout") | (Task.model == "smart_cutout"))
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
             query = query.filter(Task.mode == "generate")

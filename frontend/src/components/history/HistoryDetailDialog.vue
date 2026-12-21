@@ -208,6 +208,7 @@ function modeLabel(taskType: UserHistoryCard["task_type"]) {
   if (taskType === "text_generate") return "文生图";
   if (taskType === "image_edit") return "图编辑";
   if (taskType === "inpaint") return "局部重绘";
+  if (taskType === "smart_cutout") return "智能抠图";
   if (taskType === "promptReverse") return "提示词反推";
   if (taskType === "promptOptimize") return "提示词优化";
   return taskType;
@@ -1072,8 +1073,8 @@ function handleDownload(item: UserHistoryCard) {
             </a-collapse>
           </div>
 
-          <div v-if="item.mode === 'inpaint' && item.source_image" class="detail-section">
-            <div class="detail-label">局部重绘原图</div>
+          <div v-if="(item.mode === 'inpaint' || item.mode === 'smart_cutout') && item.source_image" class="detail-section">
+            <div class="detail-label">{{ item.mode === 'smart_cutout' ? '智能抠图原图' : '局部重绘原图' }}</div>
             <div class="detail-thumb-row">
               <div class="detail-thumb" @click="!isHistoryItemExpired(item) && openPreview(resolvePreviewImageUrl(item.source_image))">
                 <img

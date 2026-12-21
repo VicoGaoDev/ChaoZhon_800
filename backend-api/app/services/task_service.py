@@ -13,7 +13,7 @@ from app.models.credit_log import CreditLog
 from app.models.prompt_history import PromptHistory
 from app.services.business_id_service import task_external_id, user_external_id
 from app.services.distributed_lock_service import acquire_redis_lock, release_redis_lock
-from app.services.external_api_config_service import SCENE_INPAINT, get_scene_credit_cost
+from app.services.external_api_config_service import SCENE_INPAINT, SCENE_SMART_CUTOUT, get_scene_credit_cost
 from app.services.user_credit_service import apply_user_credit_delta, get_user_credit_account
 from app.utils.datetime_utils import now_local
 from app.utils.business_id import normalize_business_id
@@ -157,6 +157,7 @@ def refund_task_credit_for_generation_failure_if_needed(
 CUSTOM_SIZE_PATTERN = re.compile(r"^(\d+)[xX](\d+)$")
 CUSTOM_SIZE_PIXEL_MULTIPLE = 16
 CUSTOM_SIZE_MAX_ASPECT_RATIO = 3
+CUSTOM_SIZE_MIN_PIXELS = 655360
 
 
 def _validate_custom_size(db: Session, scene_key: str, custom_size: str) -> str:
@@ -207,6 +208,11 @@ def _validate_custom_size(db: Session, scene_key: str, custom_size: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="自定义分辨率长短边比例不能超过 3:1",
         )
+    if width * height < CUSTOM_SIZE_MIN_PIXELS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"自定义分辨率总像素数不得低于 {CUSTOM_SIZE_MIN_PIXELS}px",
+        )
     return f"{width}x{height}"
 
 
@@ -216,13 +222,17 @@ def _validate_task_create_payload(
     num_images: int,
     source_image: str,
     mask_image: str,
-) -> tuple[str, int]:
+    reference_images: list[str] | None = None,
+) -> tuple[str, int, str]:
     mode = (mode or "generate").strip().lower()
-    if mode not in {"generate", "inpaint"}:
+    if mode not in {"generate", "inpaint", "smart_cutout"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的生成模式")
-    if not prompt or not prompt.strip():
+    normalized_prompt = (prompt or "").strip()
+    if mode == "smart_cutout":
+        normalized_prompt = normalized_prompt or "智能抠图"
+    elif not normalized_prompt:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="提示词不能为空")
-    if len(prompt.strip()) > MAX_TASK_PROMPT_LENGTH:
+    if len(normalized_prompt) > MAX_TASK_PROMPT_LENGTH:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"提示词不能超过 {MAX_TASK_PROMPT_LENGTH} 个字符",
@@ -235,7 +245,14 @@ def _validate_task_create_payload(
         if not mask_image.strip():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先涂抹需要重绘的区域")
         num_images = 1
-    return mode, num_images
+    if mode == "smart_cutout":
+        refs = [item.strip() for item in (reference_images or []) if item and str(item).strip()]
+        if not refs:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先上传目标图")
+        if len(refs) > 2:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="智能抠图最多支持原图和涂抹蒙版各一张")
+        num_images = 1
+    return mode, num_images, normalized_prompt
 
 
 def _task_submission_lock_name(user_id: int) -> str:
@@ -311,12 +328,13 @@ def create_tasks(
     source_image: str = "",
     mask_image: str = "",
 ) -> list[Task]:
-    mode, num_images = _validate_task_create_payload(
+    mode, num_images, prompt = _validate_task_create_payload(
         mode=mode,
         prompt=prompt,
         num_images=num_images,
         source_image=source_image,
         mask_image=mask_image,
+        reference_images=reference_images,
     )
     submission_lock = acquire_redis_lock(
         _task_submission_lock_name(user_id),
@@ -367,7 +385,7 @@ def create_tasks(
             )
         credit_account = get_user_credit_account(db, user.id, for_update=True)
         current_balance = int(credit_account.remain_credit or 0) if credit_account else 0
-        scene_key = SCENE_INPAINT if mode == "inpaint" else model.strip()
+        scene_key = SCENE_INPAINT if mode == "inpaint" else SCENE_SMART_CUTOUT if mode == "smart_cutout" else model.strip()
         normalized_custom_size = _validate_custom_size(db, scene_key, custom_size)
         billing_resolution = "" if normalized_custom_size else resolution
         if normalized_custom_size:
@@ -385,7 +403,7 @@ def create_tasks(
             },
         )
         unit_cost = get_scene_credit_cost(db, scene_key, resolution=billing_resolution)
-        task_count = 1 if mode == "inpaint" else num_images
+        task_count = 1 if mode in {"inpaint", "smart_cutout"} else num_images
         task_count = ensure_task_submission_capacity(db, user_id=user_id, new_task_count=task_count)
         total_cost = task_count * unit_cost
         per_task_credit_cost = 0 if _is_credit_exempt_user(user) else unit_cost
@@ -408,7 +426,12 @@ def create_tasks(
         normalized_source = (source or "web").strip().lower() or "web"
         normalized_source_image = source_image.strip()
         normalized_mask_image = mask_image.strip()
-        credit_log_description = "局部重绘 1 张图片" if mode == "inpaint" else "生成 1 张图片"
+        if mode == "inpaint":
+            credit_log_description = "局部重绘 1 张图片"
+        elif mode == "smart_cutout":
+            credit_log_description = "智能抠图 1 张图片"
+        else:
+            credit_log_description = "生成 1 张图片"
         if normalized_source == "api":
             credit_log_description = f"API {credit_log_description}"
 

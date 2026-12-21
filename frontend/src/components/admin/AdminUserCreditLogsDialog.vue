@@ -42,6 +42,7 @@ function modeLabel(mode: CreditLog["mode"]) {
   if (mode === "text_generate") return "文生图";
   if (mode === "image_edit") return "图编辑";
   if (mode === "inpaint") return "局部重绘";
+  if (mode === "smart_cutout") return "智能抠图";
   if (mode === "promptReverse") return "提示词反推";
   if (mode === "promptOptimize") return "提示词优化";
   if (mode === "redeem") return "兑换积分";

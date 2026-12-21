@@ -95,7 +95,7 @@ export function getCreditLogs(params: {
   start_date?: string;
   end_date?: string;
   direction?: "increase" | "decrease";
-  mode?: "text_generate" | "image_edit" | "inpaint" | "promptReverse" | "promptOptimize" | "manual" | "redeem" | "purchase";
+  mode?: "text_generate" | "image_edit" | "inpaint" | "smart_cutout" | "promptReverse" | "promptOptimize" | "manual" | "redeem" | "purchase";
 }): Promise<{ total: number; items: CreditLog[] }> {
   return client.get("/auth/credit-logs", { params });
 }

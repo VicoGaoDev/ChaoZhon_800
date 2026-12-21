@@ -7,7 +7,7 @@ from pydantic import BaseModel, field_validator, model_validator
 
 StatusType = Literal["enabled", "disabled"]
 RequestFormatType = Literal["json", "multipart"]
-SceneTypeType = Literal["generate", "image_edit", "prompt_reverse", "prompt_optimize", "inpaint"]
+SceneTypeType = Literal["generate", "image_edit", "prompt_reverse", "prompt_optimize", "inpaint", "smart_cutout"]
 SceneKeyType = str
 
 DEFAULT_ESTIMATED_SECONDS = 60

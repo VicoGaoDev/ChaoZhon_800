@@ -20,6 +20,7 @@ from app.services.external_api_config_service import (
     render_config,
     resolve_mapped_resolution,
     resolve_scene_generation_configs,
+    resolve_smart_cutout_prompt,
 )
 from app.services.business_id_service import task_external_id, user_external_id
 from app.services.content_safety_service import build_exclude_content_safety_failed_task_clause
@@ -40,6 +41,7 @@ from app.services.prompt_reverse_service import (
 from app.services.task_type_service import (
     TASK_TYPE_IMAGE_EDIT,
     TASK_TYPE_INPAINT,
+    TASK_TYPE_SMART_CUTOUT,
     TASK_TYPE_PROMPT_OPTIMIZE,
     TASK_TYPE_PROMPT_REVERSE,
     TASK_TYPE_TEXT_GENERATE,
@@ -307,7 +309,12 @@ def _build_task_render_variables(db: Session, task: Task, *, cos_config) -> dict
             variables[f"reference_image_{index}_mime_type"] = _image_mime_from_data_url(ref_url)
             variables[f"reference_image_{index}_data_url"] = _base64_data_url_placeholder(ref_url)
         variables["reference_image_count"] = reference_count
-        parts.append({"text": task.prompt or ""})
+        if mode == "smart_cutout":
+            cutout_prompt = resolve_smart_cutout_prompt(task.prompt or "", reference_count)
+            variables["prompt"] = cutout_prompt
+            parts.append({"text": cutout_prompt})
+        else:
+            parts.append({"text": task.prompt or ""})
 
     generation_config = {"responseModalities": ["IMAGE"]}
     if mode == "inpaint":
@@ -730,6 +737,10 @@ def get_user_history(
             image_query = image_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
             prompt_reverse_query = None
             prompt_optimize_query = None
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            image_query = image_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
+            prompt_reverse_query = None
+            prompt_optimize_query = None
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
             image_query = image_query.filter(Task.mode == "generate")
@@ -1140,6 +1151,10 @@ def get_all_history(
             task_query = task_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
             reverse_query = reverse_query.filter(CreditLog.id.is_(None))
             prompt_optimize_query = prompt_optimize_query.filter(PromptOptimizeTask.id.is_(None))
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            task_query = task_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
+            reverse_query = reverse_query.filter(CreditLog.id.is_(None))
+            prompt_optimize_query = prompt_optimize_query.filter(PromptOptimizeTask.id.is_(None))
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
             task_query = task_query.filter(Task.mode == "generate")
@@ -1373,6 +1388,10 @@ def get_admin_history_cards(
             prompt_reverse_query = None
         elif mode == TASK_TYPE_INPAINT:
             task_query = task_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
+            prompt_reverse_query = None
+            prompt_optimize_query = None
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            task_query = task_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
             prompt_reverse_query = None
             prompt_optimize_query = None
         elif mode == TASK_TYPE_TEXT_GENERATE:

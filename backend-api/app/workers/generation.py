@@ -32,6 +32,7 @@ from app.services.external_api_config_service import (
     render_config,
     require_scene_config,
     resolve_mapped_resolution,
+    resolve_smart_cutout_prompt,
     SCENE_INPAINT,
     should_use_multipart_request,
 )
@@ -404,7 +405,12 @@ def _call_gemini_api(
                 render_variables[f"reference_image_{index}_mime_type"] = reference_payload["mime_type"]
                 render_variables[f"reference_image_{index}_data_url"] = reference_payload["data_url"]
             render_variables["reference_image_count"] = reference_count
-            parts.append({"text": prompt})
+            if mode == "smart_cutout":
+                cutout_prompt = resolve_smart_cutout_prompt(prompt, reference_count)
+                render_variables["prompt"] = cutout_prompt
+                parts.append({"text": cutout_prompt})
+            else:
+                parts.append({"text": prompt})
 
         generation_config = {"responseModalities": ["IMAGE"]}
         if mode == "inpaint":
@@ -423,6 +429,13 @@ def _call_gemini_api(
             config,
             render_variables,
         )
+        if mode == "smart_cutout" and isinstance(rendered.payload, dict):
+            cutout_prompt = str(render_variables.get("prompt") or resolve_smart_cutout_prompt(prompt, int(render_variables.get("reference_image_count") or 0)))
+            next_payload = dict(rendered.payload)
+            next_payload["prompt"] = cutout_prompt
+            if isinstance(next_payload.get("size"), str) and not str(next_payload["size"]).strip():
+                next_payload.pop("size", None)
+            rendered.payload = next_payload
         request_kwargs = build_external_request_kwargs(rendered)
         db.close()
 

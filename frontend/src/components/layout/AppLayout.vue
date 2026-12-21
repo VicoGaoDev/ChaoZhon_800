@@ -50,6 +50,7 @@ import {
   PictureOutlined,
   FontSizeOutlined,
   HighlightOutlined,
+  ScissorOutlined,
   SearchOutlined,
   PayCircleFilled,
   CustomerServiceOutlined,
@@ -189,7 +190,7 @@ function getPrimaryMenuIconSrc(item: PrimaryMenuItem) {
   return item.iconSrc;
 }
 
-type GenerateEntryMode = "textGenerate" | "imageEdit" | "inpaint" | "promptReverse";
+type GenerateEntryMode = "textGenerate" | "imageEdit" | "inpaint" | "smartCutout" | "promptReverse";
 const GENERATE_MENU_ENTRY_EVENT = "ai800:generate-menu-entry";
 const generateEntryPrimaryMenuItems: Array<{ key: GenerateEntryMode; label: string; icon: Component }> = [
   { key: "textGenerate", label: "文生图", icon: FontSizeOutlined },
@@ -197,13 +198,14 @@ const generateEntryPrimaryMenuItems: Array<{ key: GenerateEntryMode; label: stri
 ];
 const generateEntryToolMenuItems: Array<{ key: GenerateEntryMode; label: string; icon: Component }> = [
   { key: "inpaint", label: "局部重绘", icon: HighlightOutlined },
+  { key: "smartCutout", label: "智能抠图", icon: ScissorOutlined },
   { key: "promptReverse", label: "提示词反推", icon: SearchOutlined },
 ];
 
 const activeGenerateEntryMode = computed<GenerateEntryMode>(() => {
   if (route.path !== "/generate") return "imageEdit";
   const mode = Array.isArray(route.query.mode) ? route.query.mode[0] : route.query.mode;
-  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "promptReverse") {
+  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "smartCutout" || mode === "promptReverse") {
     return mode;
   }
   return "imageEdit";
@@ -223,7 +225,7 @@ function openGenerateEntry(mode: GenerateEntryMode) {
 }
 
 function handleGenerateEntryMenu({ key }: { key: string }) {
-  if (key === "textGenerate" || key === "imageEdit" || key === "inpaint" || key === "promptReverse") {
+  if (key === "textGenerate" || key === "imageEdit" || key === "inpaint" || key === "smartCutout" || key === "promptReverse") {
     openGenerateEntry(key);
   }
 }
@@ -404,7 +406,7 @@ function handleMenuClick({ key }: { key: string }) {
     }
     router.push("/canvas");
   }
-  else if (key === "textGenerate" || key === "imageEdit" || key === "inpaint" || key === "promptReverse") {
+  else if (key === "textGenerate" || key === "imageEdit" || key === "inpaint" || key === "smartCutout" || key === "promptReverse") {
     openGenerateEntry(key);
     return;
   }

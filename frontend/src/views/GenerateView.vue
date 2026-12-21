@@ -18,6 +18,7 @@ import {
   PictureOutlined,
   SearchOutlined,
   HighlightOutlined,
+  ScissorOutlined,
   AppstoreOutlined,
   BarChartOutlined,
   LoadingOutlined,
@@ -96,6 +97,7 @@ import {
   readStoredGridColumnCount,
   writeStoredGridColumnCount,
 } from "@/lib/gridColumnPreference";
+import SmartCutoutPanel from "@/components/generate/SmartCutoutPanel.vue";
 import type { RepaintMaskHistory } from "@/components/generate/RepaintCanvas.vue";
 import type { GenerationModelOption, ImageResult, PublicPromptOptimizeStyle, SceneOptionItem, TaskApiAttempt, TaskResult, TaskSceneConfig, TaskSource, TaskType, UserAsset, UserHistoryCard, UserPrompt } from "@/types";
 
@@ -129,7 +131,7 @@ function showInsufficientCreditsPurchase(detail?: string) {
   openPurchaseEntry?.();
 }
 
-type GenerateMode = "textGenerate" | "imageEdit" | "inpaint" | "promptReverse";
+type GenerateMode = "textGenerate" | "imageEdit" | "inpaint" | "smartCutout" | "promptReverse";
 type GeneratedTaskStatusFilter = "pending" | "processing" | "success" | "failed";
 type GeneratedTaskDatePreset = "today" | "yesterday" | "week" | "custom";
 const GENERATED_TASK_HISTORY_PAGE_SIZE = 20;
@@ -154,6 +156,7 @@ const DEFAULT_SCENE_COSTS: Record<string, number> = {
   prompt_reverse: 1,
   prompt_optimize: 1,
   inpaint: 4,
+  smart_cutout: 4,
 };
 
 const generateMode = ref<GenerateMode>("imageEdit");
@@ -282,6 +285,12 @@ const referenceItems = ref<UploadPreviewItem[]>([]);
 const assetPickerOpen = ref(false);
 const sketchBoardOpen = ref(false);
 const pickingGeneratedReference = ref(false);
+const pickingGeneratedCutout = ref(false);
+const submittingGenerate = ref(false);
+const smartCutoutPanelRef = ref<{
+  applySource: (sourceUrl: string, maskUrl?: string, promptText?: string) => void;
+} | null>(null);
+const pendingSmartCutoutApply = ref<{ sourceUrl: string; maskUrl: string; prompt: string } | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const referenceUploadBlockRef = ref<HTMLElement | null>(null);
 const referenceDragActive = ref(false);
@@ -488,7 +497,7 @@ const isTextGenerateMode = computed(() => generateMode.value === "textGenerate")
 const isImageEditMode = computed(() => generateMode.value === "imageEdit");
 const textGenerateModels = computed(() => (
   taskScenes.value
-    .filter((item) => item.scene_type === "generate" && item.scene_key !== "prompt_reverse" && item.scene_key !== "inpaint")
+    .filter((item) => item.scene_type === "generate" && item.scene_key !== "prompt_reverse" && item.scene_key !== "inpaint" && item.scene_key !== "smart_cutout")
     .map(toGenerationModelOption)
 ));
 const imageEditModels = computed(() => {
@@ -607,17 +616,24 @@ const hideCustomSize = computed(() => (
   (isTextGenerateMode.value || isImageEditMode.value)
   && selectedModelOption.value?.hide_custom_size !== false
 ));
+const isSmartCutoutMode = computed(() => generateMode.value === "smartCutout");
+const customSizeScene = computed(() => (
+  isSmartCutoutMode.value
+    ? taskScenes.value.find((item) => item.scene_key === "smart_cutout")
+    : selectedModelOption.value
+));
 const supportsCustomSize = computed(() => (
-  (isTextGenerateMode.value || isImageEditMode.value)
-  && selectedModelOption.value?.hide_custom_size === false
+  (isTextGenerateMode.value || isImageEditMode.value || isSmartCutoutMode.value)
+  && customSizeScene.value?.hide_custom_size === false
 ));
 const CUSTOM_SIZE_PIXEL_MULTIPLE = 16;
 const CUSTOM_SIZE_MAX_ASPECT_RATIO = 3;
 const CUSTOM_SIZE_MAX_SIDE = 3840;
-const customSizeMin = computed(() => Math.max(1, Number(selectedModelOption.value?.custom_size_min || 256)));
-const customSizeMax = computed(() => Math.max(customSizeMin.value, Number(selectedModelOption.value?.custom_size_max || 3840)));
+const CUSTOM_SIZE_MIN_PIXELS = 655360;
+const customSizeMin = computed(() => Math.max(1, Number(customSizeScene.value?.custom_size_min || 256)));
+const customSizeMax = computed(() => Math.max(customSizeMin.value, Number(customSizeScene.value?.custom_size_max || 3840)));
 const customSizeLimit = computed(() => Math.min(customSizeMax.value, CUSTOM_SIZE_MAX_SIDE));
-const customSizeStep = computed(() => Math.max(1, Number(selectedModelOption.value?.custom_size_step || 8)));
+const customSizeStep = computed(() => Math.max(1, Number(customSizeScene.value?.custom_size_step || 8)));
 
 function snapToCustomSizeMultiple(value: number) {
   return Math.round(value / CUSTOM_SIZE_PIXEL_MULTIPLE) * CUSTOM_SIZE_PIXEL_MULTIPLE;
@@ -853,6 +869,9 @@ function getCustomDimensionError(value: number, otherValue: number) {
   ) {
     return `长短边比例不能超过 ${CUSTOM_SIZE_MAX_ASPECT_RATIO}:1`;
   }
+  if (Number.isInteger(otherValue) && otherValue > 0 && value * otherValue < CUSTOM_SIZE_MIN_PIXELS) {
+    return `总像素数不得低于 ${CUSTOM_SIZE_MIN_PIXELS}px`;
+  }
   return "";
 }
 
@@ -907,13 +926,32 @@ const inpaintCreditCost = computed(() => resolveSceneCreditCost(
   "inpaint",
   inpaintHideResolution.value ? "" : resolution.value,
 ));
-const isExtendedToolMode = computed(() => generateMode.value === "promptReverse" || generateMode.value === "inpaint");
+const smartCutoutScene = computed(() => taskScenes.value.find((item) => item.scene_key === "smart_cutout"));
+const smartCutoutSizeOptions = computed(() => (
+  smartCutoutScene.value?.aspect_ratio_options?.length
+    ? smartCutoutScene.value.aspect_ratio_options
+    : DEFAULT_ASPECT_RATIO_OPTIONS
+));
+const smartCutoutResolutionOptions = computed(() => (
+  smartCutoutScene.value?.image_size_options?.length
+    ? smartCutoutScene.value.image_size_options
+    : DEFAULT_IMAGE_SIZE_OPTIONS
+));
+const smartCutoutCreditCost = computed(() => resolveSceneCreditCost(
+  "smart_cutout",
+  customSizeEnabled.value || !!smartCutoutScene.value?.hide_resolution ? "" : resolution.value,
+));
+const isExtendedToolMode = computed(() => (
+  generateMode.value === "promptReverse" || generateMode.value === "inpaint" || generateMode.value === "smartCutout"
+));
 const activeExtendedToolLabel = computed(() => (
   generateMode.value === "promptReverse"
     ? "提示词反推"
     : generateMode.value === "inpaint"
       ? "局部重绘"
-      : "更多工具"
+      : generateMode.value === "smartCutout"
+        ? "智能抠图"
+        : "更多工具"
 ));
 const activeExtendedToolMenuKeys = computed(() => (
   isExtendedToolMode.value ? [generateMode.value] : []
@@ -941,7 +979,7 @@ type GenerateTaskPayload = {
   size: string;
   resolution: string;
   custom_size?: string;
-  mode?: "generate" | "inpaint";
+  mode?: "generate" | "inpaint" | "smart_cutout";
   reference_images?: string[];
   source_image?: string;
   mask_image?: string;
@@ -1215,21 +1253,21 @@ function stopAllTaskPolling() {
 }
 
 function handleExtendedToolMenuClick({ key }: { key: string }) {
-  if (key === "promptReverse" || key === "inpaint") {
+  if (key === "promptReverse" || key === "inpaint" || key === "smartCutout") {
     generateMode.value = key;
   }
 }
 
 function applyRouteGenerateMode() {
   const mode = Array.isArray(route.query.mode) ? route.query.mode[0] : route.query.mode;
-  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "promptReverse") {
+  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "smartCutout" || mode === "promptReverse") {
     generateMode.value = mode;
   }
 }
 
 function handleGenerateMenuEntry(event: Event) {
   const mode = (event as CustomEvent<{ mode?: GenerateMode }>).detail?.mode;
-  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "promptReverse") {
+  if (mode === "textGenerate" || mode === "imageEdit" || mode === "inpaint" || mode === "smartCutout" || mode === "promptReverse") {
     generateMode.value = mode;
   }
   isConfigPanelCollapsed.value = false;
@@ -1365,9 +1403,11 @@ function convertHistoryCardToGeneratedTask(item: UserHistoryCard): GeneratedTask
   const fallbackImageCount = Math.max(1, Number(item.num_images || item.images.length || 1));
   const taskMode: SubmitMode = item.mode === "inpaint"
     ? "inpaint"
-    : Array.isArray(item.reference_images) && item.reference_images.length
-      ? "imageEdit"
-      : "textGenerate";
+    : item.mode === "smart_cutout" || item.task_type === "smart_cutout"
+      ? "smartCutout"
+      : Array.isArray(item.reference_images) && item.reference_images.length
+        ? "imageEdit"
+        : "textGenerate";
   return {
     localId: `history-${item.task_id || item.history_id || "unknown"}`,
     taskId: item.task_id || null,
@@ -1656,6 +1696,7 @@ function startTaskPolling() {
 
 function getTaskDraftCreditCost(task: GeneratedTaskItem, nextNumImages = task.numImages) {
   if (task.mode === "inpaint") return resolveSceneCreditCost("inpaint", task.resolution);
+  if (task.mode === "smartCutout") return resolveSceneCreditCost("smart_cutout", task.customSize ? "" : task.resolution);
   const perImageCost = task.model ? resolveSceneCreditCost(task.model, task.resolution) : selectedModelCreditCost.value;
   return nextNumImages * perImageCost;
 }
@@ -1829,6 +1870,10 @@ function canShowGeneratedReferenceAdd(task: GeneratedTaskItem, img: ImageResult)
     && canEditGeneratedImage(task, img);
 }
 
+function canShowGeneratedCutoutPick(task: GeneratedTaskItem, img: ImageResult) {
+  return pickingGeneratedCutout.value && canInpaintGeneratedImage(task, img);
+}
+
 function getScrollableAncestor(el: HTMLElement) {
   let parent = el.parentElement;
   while (parent) {
@@ -1859,6 +1904,7 @@ async function togglePickingGeneratedReference() {
     pickingGeneratedReference.value = false;
     return;
   }
+  pickingGeneratedCutout.value = false;
   if (!(await ensureAuthenticated())) return;
   if (!isImageEditMode.value) return;
   if (referenceItems.value.length >= maxReferenceImages.value) {
@@ -1876,6 +1922,36 @@ async function togglePickingGeneratedReference() {
       scrollGeneratedResultsIntoViewOnMobile();
     });
   });
+}
+
+async function togglePickingGeneratedCutout() {
+  if (pickingGeneratedCutout.value) {
+    pickingGeneratedCutout.value = false;
+    return;
+  }
+  if (!(await ensureAuthenticated())) return;
+  pickingGeneratedReference.value = false;
+  const hasPickable = resultItems.value.some((item) => canInpaintGeneratedImage(item.task, item.image));
+  if (!hasPickable) {
+    message.warning("暂无已生成图片可选择");
+    return;
+  }
+  pickingGeneratedCutout.value = true;
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      scrollGeneratedResultsIntoViewOnMobile();
+    });
+  });
+}
+
+function applyGeneratedImageToSmartCutout(img: ImageResult) {
+  const imageUrl = getGeneratedImageReferenceUrl(img);
+  if (!imageUrl) {
+    message.warning("当前结果图暂不可用于智能抠图");
+    return;
+  }
+  smartCutoutPanelRef.value?.applySource(imageUrl);
+  pickingGeneratedCutout.value = false;
 }
 
 function toggleGeneratedImageAsReference(task: GeneratedTaskItem, img: ImageResult) {
@@ -2381,17 +2457,21 @@ function getRepaintBrushPreviewStyle() {
 const creditCost = computed(() => (
   generateMode.value === "inpaint"
     ? inpaintCreditCost.value
-    : numImages.value * selectedModelCreditCost.value
+    : generateMode.value === "smartCutout"
+      ? smartCutoutCreditCost.value
+      : numImages.value * selectedModelCreditCost.value
 ));
 const actualSubmitImageCount = computed(() => (
-  generateMode.value === "inpaint"
+  generateMode.value === "inpaint" || generateMode.value === "smartCutout"
     ? Math.min(1, remainingGenerationImageSlots.value)
     : Math.min(numImages.value, remainingGenerationImageSlots.value)
 ));
 const actualSubmitCreditCost = computed(() => (
   generateMode.value === "inpaint"
     ? inpaintCreditCost.value
-    : actualSubmitImageCount.value * selectedModelCreditCost.value
+    : generateMode.value === "smartCutout"
+      ? smartCutoutCreditCost.value
+      : actualSubmitImageCount.value * selectedModelCreditCost.value
 ));
 const userCredits = computed(() => auth.user?.credits ?? 0);
 const isSuperAdmin = computed(() => auth.isSuperAdmin);
@@ -2803,6 +2883,67 @@ async function handleGenerate() {
   }
 }
 
+function applySmartCutoutSource(sourceUrl: string, maskUrl = "", promptText = "") {
+  if (smartCutoutPanelRef.value) {
+    smartCutoutPanelRef.value.applySource(sourceUrl, maskUrl, promptText);
+    pendingSmartCutoutApply.value = null;
+    return;
+  }
+  pendingSmartCutoutApply.value = { sourceUrl, maskUrl, prompt: promptText };
+}
+
+async function handleSmartCutoutSubmit(payload: { prompt: string; sourceImageUrl: string; maskImageUrl: string }) {
+  if (!(await ensureAuthenticated())) return;
+  if (remainingGenerationImageSlots.value <= 0) {
+    message.warning(`当前最多允许同时生成 ${MAX_ACTIVE_GENERATION_IMAGES} 张图片，请等待部分任务完成后再试`);
+    return;
+  }
+  if (!isSuperAdmin.value && userCredits.value < smartCutoutCreditCost.value) {
+    showInsufficientCreditsPurchase(`积分不足，需要 ${smartCutoutCreditCost.value} 积分，当前余额 ${userCredits.value}`);
+    return;
+  }
+  if (supportsCustomSize.value && !validateCustomSizeInput()) return;
+
+  const submitPrompt = payload.prompt.trim() || "智能抠图";
+  const referenceImages = [payload.sourceImageUrl, payload.maskImageUrl].filter(Boolean);
+  const taskPayload: GenerateTaskPayload = {
+    mode: "smart_cutout",
+    prompt: submitPrompt,
+    num_images: 1,
+    size: customSizeEnabled.value || !!smartCutoutScene.value?.hide_aspect_ratio ? "" : size.value,
+    resolution: customSizeEnabled.value || !!smartCutoutScene.value?.hide_resolution ? "" : resolution.value,
+    custom_size: customSizeEnabled.value ? customSize.value : "",
+    reference_images: referenceImages.length ? referenceImages : undefined,
+  };
+  submittingGenerate.value = true;
+  try {
+    await submitGeneratedTask(taskPayload, {
+      mode: "smartCutout",
+      prompt: submitPrompt,
+      model: taskPayload.model,
+      numImages: 1,
+      size: taskPayload.size,
+      resolution: taskPayload.resolution,
+      customSize: taskPayload.custom_size || "",
+      referenceImages,
+      referenceImageThumbs: [...referenceImages],
+      sourceImage: payload.sourceImageUrl || undefined,
+      sourceImageThumb: payload.sourceImageUrl || undefined,
+      maskImage: payload.maskImageUrl || undefined,
+      maskImageThumb: payload.maskImageUrl || undefined,
+    });
+  } catch (err: any) {
+    const detail = err.response?.data?.detail || "";
+    if (isInsufficientCreditsError(err)) {
+      showInsufficientCreditsPurchase(detail);
+      return;
+    }
+    message.error(formatGenerationErrorMessage(detail, "创建任务失败"));
+  } finally {
+    submittingGenerate.value = false;
+  }
+}
+
 function handleReeditTask(task: GeneratedTaskItem) {
   generateMode.value = task.mode;
   size.value = task.size || "9:16";
@@ -2819,6 +2960,15 @@ function handleReeditTask(task: GeneratedTaskItem) {
     hasRepaintMask.value = false;
     canUndoMask.value = false;
     canRedoMask.value = false;
+  } else if (task.mode === "smartCutout") {
+    prompt.value = "";
+    repaintPrompt.value = "";
+    syncReferenceItems([]);
+    applySmartCutoutSource(
+      task.sourceImage || task.referenceImages[0] || "",
+      task.maskImage || task.referenceImages[1] || "",
+      task.prompt || "",
+    );
   } else {
     generateMode.value = task.referenceImages.length ? "imageEdit" : "textGenerate";
     applyPromptWithGenerateStyles(task.prompt, "prompt");
@@ -2868,6 +3018,10 @@ function handleEditImageTask(task: GeneratedTaskItem, image: ImageResult) {
 }
 
 async function handleRegenerate(task: GeneratedTaskItem) {
+  const smartCutoutRefs = [
+    task.referenceImages[0] || task.sourceImage || "",
+    task.referenceImages[1] || task.maskImage || "",
+  ].filter(Boolean);
   const payload: GenerateTaskPayload = task.mode === "inpaint"
     ? {
         mode: "inpaint",
@@ -2878,6 +3032,16 @@ async function handleRegenerate(task: GeneratedTaskItem) {
         custom_size: task.customSize,
         source_image: task.sourceImage,
         mask_image: task.maskImage,
+      }
+    : task.mode === "smartCutout"
+      ? {
+        mode: "smart_cutout",
+        prompt: task.prompt || "智能抠图",
+        num_images: 1,
+        size: task.size,
+        resolution: task.resolution,
+        custom_size: task.customSize || "",
+        reference_images: smartCutoutRefs,
       }
     : {
         mode: "generate",
@@ -2892,6 +3056,10 @@ async function handleRegenerate(task: GeneratedTaskItem) {
 
   if (task.mode === "inpaint" && (!task.sourceImage || !task.maskImage)) {
     message.warning("当前局部重绘任务缺少完整参数，请使用重新编辑后再提交");
+    return;
+  }
+  if (task.mode === "smartCutout" && !smartCutoutRefs.length) {
+    message.warning("当前智能抠图任务缺少原图，请使用重新编辑后再提交");
     return;
   }
   const regenerateCost = getTaskDraftCreditCost(task, 1);
@@ -2932,9 +3100,11 @@ function convertGeneratedTaskToHistoryCard(task: GeneratedTaskItem, focusedImage
     || task.images[0];
   const taskType = task.mode === "inpaint"
     ? "inpaint"
-    : task.referenceImages.length
-      ? "image_edit"
-      : "text_generate";
+    : task.mode === "smartCutout"
+      ? "smart_cutout"
+      : task.referenceImages.length
+        ? "image_edit"
+        : "text_generate";
   const status = task.status === "submitting" ? "pending" : task.status;
 
   return {
@@ -2952,7 +3122,7 @@ function convertGeneratedTaskToHistoryCard(task: GeneratedTaskItem, focusedImage
     task_type: taskType,
     model: task.model || "",
     source: "web",
-    mode: task.mode === "inpaint" ? "inpaint" : "generate",
+    mode: task.mode === "inpaint" ? "inpaint" : task.mode === "smartCutout" ? "smart_cutout" : "generate",
     prompt: task.prompt || "",
     reference_images: [...task.referenceImages],
     reference_image_thumbs: task.referenceImageThumbs.length ? [...task.referenceImageThumbs] : [...task.referenceImages],
@@ -3190,6 +3360,24 @@ function handleInpaintGeneratedImage(task: GeneratedTaskItem, img: ImageResult) 
   message.success("已带入局部重绘");
 }
 
+function handleSmartCutoutGeneratedImage(task: GeneratedTaskItem, img: ImageResult) {
+  const sourceImage = img.image_url || img.preview_url || img.thumb_url || "";
+  if (!sourceImage) {
+    message.warning("当前结果图暂不可用于智能抠图");
+    return;
+  }
+  generateMode.value = "smartCutout";
+  prompt.value = "";
+  repaintPrompt.value = "";
+  size.value = task.size || sizeOptions.value[0]?.value || "1:1";
+  resolution.value = task.resolution || DEFAULT_RESOLUTION;
+  refillCustomSizeFromValue(task.customSize);
+  numImages.value = 1;
+  syncReferenceItems([]);
+  applySmartCutoutSource(sourceImage);
+  message.success("已带入智能抠图");
+}
+
 function canCreateTemplateFromGeneratedTask(task: GeneratedTaskItem, image: ImageResult) {
   return isSuperAdmin.value
     && !!task.taskId
@@ -3284,7 +3472,7 @@ function applyDraft(raw: string | null, successText: string, storageKey: string)
   if (!raw) return;
   try {
     const draft = JSON.parse(raw) as {
-      mode?: "generate" | "textGenerate" | "imageEdit" | "inpaint" | "promptReverse";
+      mode?: "generate" | "textGenerate" | "imageEdit" | "inpaint" | "smartCutout" | "smart_cutout" | "promptReverse";
       prompt?: string;
       model?: string;
       reference_images?: string[];
@@ -3297,7 +3485,9 @@ function applyDraft(raw: string | null, successText: string, storageKey: string)
     };
     const draftMode: GenerateMode = draft.mode === "inpaint"
       ? "inpaint"
-      : draft.mode === "promptReverse"
+      : draft.mode === "smartCutout" || draft.mode === "smart_cutout"
+        ? "smartCutout"
+        : draft.mode === "promptReverse"
         ? "promptReverse"
         : draft.mode === "imageEdit"
           ? "imageEdit"
@@ -3321,6 +3511,14 @@ function applyDraft(raw: string | null, successText: string, storageKey: string)
       canRedoMask.value = false;
       prompt.value = "";
       syncReferenceItems([]);
+      numImages.value = 1;
+      reverseImageUrl.value = "";
+      reversePromptResult.value = "";
+    } else if (draftMode === "smartCutout") {
+      prompt.value = "";
+      repaintPrompt.value = "";
+      syncReferenceItems([]);
+      applySmartCutoutSource(draft.source_image || "", draft.mask_image || "", draft.prompt || "");
       numImages.value = 1;
       reverseImageUrl.value = "";
       reversePromptResult.value = "";
@@ -3498,6 +3696,35 @@ watch(
   { immediate: true },
 );
 
+watch(smartCutoutPanelRef, (panel) => {
+  if (!panel || !pendingSmartCutoutApply.value) return;
+  const pending = pendingSmartCutoutApply.value;
+  pendingSmartCutoutApply.value = null;
+  panel.applySource(pending.sourceUrl, pending.maskUrl, pending.prompt);
+});
+
+watch(
+  [() => generateMode.value, smartCutoutSizeOptions],
+  ([mode, options]) => {
+    if (mode !== "smartCutout" || !options.length) return;
+    if (!options.some((item) => item.value === size.value)) {
+      size.value = options[0].value;
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  [() => generateMode.value, smartCutoutResolutionOptions, () => !!smartCutoutScene.value?.hide_resolution],
+  ([mode, options, shouldHide]) => {
+    if (mode !== "smartCutout" || shouldHide || !options.length) return;
+    if (!options.some((item) => item.value === resolution.value)) {
+      resolution.value = options[0].value;
+    }
+  },
+  { immediate: true },
+);
+
 watch(
   [() => selectedModel.value, () => generateMode.value, customSizeMin, customSizeMax, customSizeStep, supportsCustomSize],
   syncCustomSizeToCurrentLimits,
@@ -3605,6 +3832,12 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                         <span class="generate-tool-menu-item-label">
                           <HighlightOutlined />
                           <span>局部重绘</span>
+                        </span>
+                      </a-menu-item>
+                      <a-menu-item key="smartCutout">
+                        <span class="generate-tool-menu-item-label">
+                          <ScissorOutlined />
+                          <span>智能抠图</span>
                         </span>
                       </a-menu-item>
                     </a-menu>
@@ -3926,6 +4159,7 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                             <li>宽高须为 16 的倍数</li>
                             <li>长短边比例不超过 3:1</li>
                             <li>最大边长不超过 3840px</li>
+                            <li>总像素数不得低于 655360px</li>
                           </ul>
                         </div>
                       </template>
@@ -4399,6 +4633,7 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                             <li>宽高须为 16 的倍数</li>
                             <li>长短边比例不超过 3:1</li>
                             <li>最大边长不超过 3840px</li>
+                            <li>总像素数不得低于 655360px</li>
                           </ul>
                         </div>
                       </template>
@@ -4523,6 +4758,39 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                 </a-button>
               </div>
             </section>
+
+            <SmartCutoutPanel
+              v-else-if="generateMode === 'smartCutout'"
+              key="smartCutout"
+              ref="smartCutoutPanelRef"
+              class="work-panel settings-panel smart-cutout-panel"
+              v-model:size="size"
+              v-model:resolution="resolution"
+              :size-options="smartCutoutSizeOptions"
+              :resolution-options="smartCutoutResolutionOptions"
+              :hide-aspect-ratio="!!smartCutoutScene?.hide_aspect_ratio"
+              :hide-resolution="!!smartCutoutScene?.hide_resolution"
+              :supports-custom-size="supportsCustomSize"
+              :custom-size-enabled="customSizeEnabled"
+              :custom-width="customWidth"
+              :custom-height="customHeight"
+              :custom-width-error="customWidthError"
+              :custom-height-error="customHeightError"
+              :custom-size-step="CUSTOM_SIZE_PIXEL_MULTIPLE"
+              :parse-custom-size-input="parseCustomSizeInput"
+              :format-custom-size-input="formatCustomSizeInput"
+              :credit-cost="smartCutoutCreditCost"
+              :submitting="submittingGenerate"
+              :is-super-admin="isSuperAdmin"
+              :queue-full="remainingGenerationImageSlots <= 0"
+              :picking-generated="pickingGeneratedCutout"
+              @pick-generated="togglePickingGeneratedCutout"
+              @update:custom-size-enabled="onCustomSizeToggle"
+              @update:custom-width="handleCustomWidthChange"
+              @update:custom-height="handleCustomHeightChange"
+              @submit="handleSmartCutoutSubmit"
+              @request-login="loginModalVisible = true"
+            />
 
             <section
               v-else
@@ -4965,6 +5233,7 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                         <a-select-option value="text_generate">文生图</a-select-option>
                         <a-select-option value="image_edit">图编辑</a-select-option>
                         <a-select-option value="inpaint">局部重绘</a-select-option>
+                        <a-select-option value="smart_cutout">智能抠图</a-select-option>
                       </a-select>
                     </label>
                     <label class="generate-filter-field generate-filter-field-third">
@@ -5054,9 +5323,13 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
           </div>
         </div>
 
-        <div v-if="pickingGeneratedReference" class="result-pick-reference-bar">
-          <span>点击图片中间的 + 添加到参考图，再次点击可取消</span>
-          <button type="button" class="result-pick-reference-done" @click="pickingGeneratedReference = false">完成</button>
+        <div v-if="pickingGeneratedReference || pickingGeneratedCutout" class="result-pick-reference-bar">
+          <span>{{ pickingGeneratedCutout ? "点击图片中间的 + 带入智能抠图" : "点击图片中间的 + 添加到参考图，再次点击可取消" }}</span>
+          <button
+            type="button"
+            class="result-pick-reference-done"
+            @click="pickingGeneratedReference = false; pickingGeneratedCutout = false"
+          >完成</button>
         </div>
         <div ref="resultBodyRef" class="result-body" @scroll="handleGeneratedTaskResultScroll">
           <div v-if="generatedTasksLoading && !resultItems.length" class="result-empty result-loading-state">
@@ -5078,7 +5351,7 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                   }"
                   :class="{
                     pending: item.image.status === 'pending',
-                    'is-picking-reference': canShowGeneratedReferenceAdd(item.task, item.image),
+                    'is-picking-reference': canShowGeneratedReferenceAdd(item.task, item.image) || canShowGeneratedCutoutPick(item.task, item.image),
                   }"
                   @mouseleave="collapseGeneratedResultMore(item)"
                 >
@@ -5147,6 +5420,15 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                               <template #icon><HighlightOutlined /></template>
                             </a-button>
                           </a-tooltip>
+                          <a-tooltip v-if="canInpaintGeneratedImage(item.task, item.image)" title="智能抠图">
+                            <a-button
+                              shape="circle"
+                              class="icon-chip"
+                              @click.stop="handleSmartCutoutGeneratedImage(item.task, item.image)"
+                            >
+                              <template #icon><ScissorOutlined /></template>
+                            </a-button>
+                          </a-tooltip>
                         </template>
                         <a-tooltip v-if="hasGeneratedMoreActions(item.task, item.image)" title="更多">
                           <a-button shape="circle" class="icon-chip result-more-actions-trigger" @click.stop="toggleGeneratedResultMore(item)">
@@ -5203,6 +5485,15 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                               @click.stop="handleInpaintGeneratedImage(item.task, item.image)"
                             >
                               <template #icon><HighlightOutlined /></template>
+                            </a-button>
+                          </a-tooltip>
+                          <a-tooltip v-if="canInpaintGeneratedImage(item.task, item.image)" title="智能抠图">
+                            <a-button
+                              shape="circle"
+                              class="icon-chip"
+                              @click.stop="handleSmartCutoutGeneratedImage(item.task, item.image)"
+                            >
+                              <template #icon><ScissorOutlined /></template>
                             </a-button>
                           </a-tooltip>
                         </template>
@@ -5270,12 +5561,12 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                       </div>
                     </template>
                     <button
-                      v-if="canShowGeneratedReferenceAdd(item.task, item.image)"
+                      v-if="canShowGeneratedReferenceAdd(item.task, item.image) || canShowGeneratedCutoutPick(item.task, item.image)"
                       type="button"
                       class="generated-reference-pick"
-                      :class="{ selected: isGeneratedImageAlreadyReferenced(item.image) }"
-                      :aria-label="isGeneratedImageAlreadyReferenced(item.image) ? '从参考图移除' : '添加到参考图'"
-                      @click.stop="toggleGeneratedImageAsReference(item.task, item.image)"
+                      :class="{ selected: !pickingGeneratedCutout && isGeneratedImageAlreadyReferenced(item.image) }"
+                      :aria-label="pickingGeneratedCutout ? '用于智能抠图' : (isGeneratedImageAlreadyReferenced(item.image) ? '从参考图移除' : '添加到参考图')"
+                      @click.stop="pickingGeneratedCutout ? applyGeneratedImageToSmartCutout(item.image) : toggleGeneratedImageAsReference(item.task, item.image)"
                     >
                       <CheckOutlined v-if="isGeneratedImageAlreadyReferenced(item.image)" />
                       <PlusOutlined v-else />

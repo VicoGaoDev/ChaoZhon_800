@@ -18,6 +18,7 @@ from app.services.prompt_reverse_service import (
 from app.services.task_type_service import (
     TASK_TYPE_IMAGE_EDIT,
     TASK_TYPE_INPAINT,
+    TASK_TYPE_SMART_CUTOUT,
     TASK_TYPE_PROMPT_REVERSE,
     TASK_TYPE_TEXT_GENERATE,
     get_task_scene_type_map,
@@ -267,6 +268,9 @@ def get_user_history(
             image_query = image_query.filter(Task.id.is_(None))
         elif mode == TASK_TYPE_INPAINT:
             image_query = image_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
+            prompt_reverse_query = None
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            image_query = image_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
             prompt_reverse_query = None
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
@@ -597,6 +601,9 @@ def get_all_history(
         elif mode == TASK_TYPE_INPAINT:
             task_query = task_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
             reverse_query = reverse_query.filter(CreditLog.id.is_(None))
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            task_query = task_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
+            reverse_query = reverse_query.filter(CreditLog.id.is_(None))
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
             task_query = task_query.filter(Task.mode == "generate")
@@ -794,6 +801,11 @@ def get_admin_history_cards(
             image_query = image_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
             running_task_query = running_task_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
             task_without_image_query = task_without_image_query.filter(or_(Task.mode == "inpaint", Task.model == "inpaint"))
+            prompt_reverse_query = None
+        elif mode == TASK_TYPE_SMART_CUTOUT:
+            image_query = image_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
+            running_task_query = running_task_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
+            task_without_image_query = task_without_image_query.filter(or_(Task.mode == "smart_cutout", Task.model == "smart_cutout"))
             prompt_reverse_query = None
         elif mode == TASK_TYPE_TEXT_GENERATE:
             text_generate_models = [key for key, value in scene_type_map.items() if value == "generate"]
