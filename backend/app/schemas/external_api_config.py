@@ -69,6 +69,25 @@ def _validate_integer_list_json(value: str, field_name: str) -> str:
     return json.dumps(normalized, ensure_ascii=False, indent=2)
 
 
+def _validate_string_list_json(value: str, field_name: str) -> str:
+    raw = (value or "").strip() or "[]"
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{field_name} 必须是合法 JSON: {exc.msg}") from exc
+
+    if not isinstance(parsed, list):
+        raise ValueError(f"{field_name} 必须是 JSON 数组")
+
+    normalized: list[str] = []
+    for index, item in enumerate(parsed, start=1):
+        cleaned = str(item or "").strip()
+        if not cleaned:
+            raise ValueError(f"{field_name} 第 {index} 项不能为空")
+        normalized.append(cleaned)
+    return json.dumps(normalized, ensure_ascii=False, indent=2)
+
+
 def _validate_scene_options_json(value: str, field_name: str) -> str:
     raw = (value or "").strip() or "[]"
     try:
