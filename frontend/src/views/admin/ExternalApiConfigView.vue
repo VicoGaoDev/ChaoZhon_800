@@ -2482,18 +2482,6 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
       @ok="handleSaveSceneMeta"
     >
       <a-form layout="vertical">
-        <a-form-item v-if="!editingId" label="粘贴接口配置 JSON 回填">
-          <a-textarea
-            v-model:value="configImportJson"
-            :rows="6"
-            allow-clear
-            class="warm-input"
-            placeholder="粘贴从“复制 JSON”得到的接口配置模板，可自动识别并回填下面的字段"
-          />
-          <div style="display: flex; justify-content: flex-end; margin-top: 8px">
-            <a-button class="api-secondary-btn" @click="handleApplyConfigImportJson">识别并回填</a-button>
-          </div>
-        </a-form-item>
         <a-row :gutter="16">
           <a-col :span="12">
             <a-form-item label="场景标识" required>
@@ -2716,6 +2704,18 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
       @ok="handleSave"
     >
       <a-form layout="vertical">
+        <a-form-item v-if="!editingId" label="粘贴接口配置 JSON 回填">
+          <a-textarea
+            v-model:value="configImportJson"
+            :rows="6"
+            allow-clear
+            class="warm-input"
+            placeholder="粘贴从“复制 JSON”得到的接口配置模板，可自动识别并回填下面的字段"
+          />
+          <div style="display: flex; justify-content: flex-end; margin-top: 8px">
+            <a-button class="api-secondary-btn" @click="handleApplyConfigImportJson">识别并回填</a-button>
+          </div>
+        </a-form-item>
         <a-row :gutter="16">
           <a-col :span="10">
             <a-form-item label="配置名称" required>
