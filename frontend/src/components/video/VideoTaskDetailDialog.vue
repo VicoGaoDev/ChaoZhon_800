@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
   modelOptions?: Array<{ label: string; value: string }>;
   title?: string;
   compact?: boolean;
+  showAttemptResponsePreview?: boolean;
   showReedit?: boolean;
   hasPrev?: boolean;
   hasNext?: boolean;
@@ -32,6 +33,7 @@ const props = withDefaults(defineProps<{
   modelOptions: () => [],
   title: "视频任务详情",
   compact: false,
+  showAttemptResponsePreview: false,
   showReedit: true,
   hasPrev: false,
   hasNext: false,
@@ -462,6 +464,12 @@ function handleDownload(item: VideoTaskResult) {
                         <span>耗时：{{ formatDuration(attempt.duration_ms) }}</span>
                       </div>
                       <div v-if="attempt.error_message" class="detail-attempt-error">{{ attempt.error_message }}</div>
+                      <div v-if="showAttemptResponsePreview && attempt.response_preview" class="detail-request-field detail-attempt-response-preview">
+                        <div class="detail-request-field-head">
+                          <span class="detail-request-label">响应体摘要</span>
+                        </div>
+                        <pre>{{ attempt.response_preview }}</pre>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -687,6 +695,41 @@ function handleDownload(item: VideoTaskResult) {
   font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
+}
+
+.detail-attempt-response-preview {
+  margin-top: 10px;
+}
+
+.detail-request-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.detail-request-label {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.detail-request-field pre {
+  max-height: 220px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--theme-panel-border);
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.04);
+  color: var(--theme-title);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
 }
 
 .api-tag-danger {

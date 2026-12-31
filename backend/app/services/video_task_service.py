@@ -6,6 +6,7 @@ import re
 from datetime import timedelta
 
 from fastapi import HTTPException, status
+from sqlalchemy import bindparam, inspect, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
@@ -101,6 +102,101 @@ def format_video_task_public_error_message(error_message: str | None) -> str:
     return VIDEO_TASK_FAILURE_MESSAGE
 
 
+def video_task_api_attempt_has_response_preview(db: Session) -> bool:
+    bind = db.get_bind()
+    if bind is None:
+        return False
+    try:
+        return any(
+            column["name"] == "response_preview"
+            for column in inspect(bind).get_columns("video_task_api_attempts")
+        )
+    except Exception:
+        video_task_logger.exception("failed to inspect video attempt response_preview column")
+        return False
+
+
+def load_video_attempt_response_previews(db: Session, attempt_ids: list[int]) -> dict[int, str]:
+    normalized_ids = [int(attempt_id) for attempt_id in attempt_ids if attempt_id]
+    if not normalized_ids or not video_task_api_attempt_has_response_preview(db):
+        return {}
+    rows = db.execute(
+        text("SELECT id, response_preview FROM video_task_api_attempts WHERE id IN :attempt_ids").bindparams(
+            bindparam("attempt_ids", expanding=True)
+        ),
+        {"attempt_ids": normalized_ids},
+    )
+    return {
+        int(row.id): (row.response_preview or "")
+        for row in rows
+    }
+
+
+def save_video_attempt_response_preview(db: Session, attempt_id: int | None, preview: str) -> None:
+    cleaned = (preview or "").strip()
+    if not attempt_id or not cleaned or not video_task_api_attempt_has_response_preview(db):
+        return
+    db.execute(
+        text("UPDATE video_task_api_attempts SET response_preview = :preview WHERE id = :attempt_id"),
+        {"preview": cleaned, "attempt_id": int(attempt_id)},
+    )
+
+
+def _serialize_video_task_api_attempts(
+    task: VideoTask,
+    *,
+    include_response_preview: bool,
+) -> list[dict]:
+    attempts = sorted(task.api_attempts or [], key=lambda item: (item.attempt_index or 0, item.id or 0))
+    attempt_response_previews: dict[int, str] = {}
+    if include_response_preview and attempts:
+        db = Session.object_session(task)
+        if db is not None:
+            try:
+                attempt_response_previews = load_video_attempt_response_previews(
+                    db,
+                    [int(attempt.id or 0) for attempt in attempts],
+                )
+            except Exception:
+                video_task_logger.exception(
+                    "failed to load admin video response previews",
+                    extra={"event": "video_task.response_preview.failed", "task_id": task.business_id},
+                )
+    serialized = [
+        {
+            "id": attempt.id,
+            "api_config_id": attempt.api_config_id,
+            "api_config_name": attempt.api_config_name or "",
+            "attempt_index": int(attempt.attempt_index or 1),
+            "is_fallback": bool(attempt.is_fallback),
+            "status": attempt.status or "failed",
+            "http_status": attempt.http_status,
+            "error_message": attempt.error_message or "",
+            "duration_ms": attempt.duration_ms,
+            "response_preview": (
+                attempt_response_previews.get(int(attempt.id or 0), "")
+                if include_response_preview
+                else ""
+            ),
+            "created_at": attempt.created_at,
+        }
+        for attempt in attempts
+    ]
+    if include_response_preview:
+        fallback_preview = (task.provider_response_preview or "").strip()
+        if fallback_preview:
+            target = None
+            for item in reversed(serialized):
+                if task.provider_api_config_id and item.get("api_config_id") == task.provider_api_config_id:
+                    target = item
+                    break
+            if target is None and serialized:
+                target = serialized[-1]
+            if target is not None and not str(target.get("response_preview") or "").strip():
+                target["response_preview"] = fallback_preview
+    return serialized
+
+
 def serialize_video_task(
     task: VideoTask,
     *,
@@ -108,6 +204,7 @@ def serialize_video_task(
     failure_refund_remaining_count: int | None = None,
     cos_config=None,
     public_error_message: bool = False,
+    include_response_preview: bool = False,
 ) -> dict:
     db = Session.object_session(task)
     reference_images = _parse_reference_images(task.reference_images)
@@ -161,21 +258,10 @@ def serialize_video_task(
             }
             for result in task.results
         ],
-        "api_attempts": [
-            {
-                "id": attempt.id,
-                "api_config_id": attempt.api_config_id,
-                "api_config_name": attempt.api_config_name or "",
-                "attempt_index": int(attempt.attempt_index or 1),
-                "is_fallback": bool(attempt.is_fallback),
-                "status": attempt.status or "failed",
-                "http_status": attempt.http_status,
-                "error_message": attempt.error_message or "",
-                "duration_ms": attempt.duration_ms,
-                "created_at": attempt.created_at,
-            }
-            for attempt in sorted(task.api_attempts, key=lambda item: (item.attempt_index or 0, item.id or 0))
-        ],
+        "api_attempts": _serialize_video_task_api_attempts(
+            task,
+            include_response_preview=include_response_preview,
+        ),
     }
 
 
@@ -646,7 +732,7 @@ def list_admin_video_tasks(
         "total": total,
         "items": [
             {
-                **serialize_video_task(task),
+                **serialize_video_task(task, include_response_preview=True),
                 "user_id": task.user.business_id if task.user else "",
                 "username": task.user.username if task.user else "",
                 "avatar_url": resolve_user_avatar_url(task.user, cos_config=cos_config),

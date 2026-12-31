@@ -33,11 +33,15 @@ from app.services.video_external_api_config_service import (
     resolve_mapped_video_resolution,
     resolve_video_scene_generation_configs,
 )
-from app.services.video_task_service import refund_video_task_credit_for_failure_if_needed
+from app.services.video_task_service import (
+    refund_video_task_credit_for_failure_if_needed,
+    save_video_attempt_response_preview,
+)
 from app.utils.datetime_utils import now_local
 from app.workers.generation import (
     QUEUE_UNAVAILABLE_ERROR,
     TASK_LOCK_UNAVAILABLE_ERROR,
+    _build_attempt_response_preview,
     _celery_dispatch_available,
     _sync_fallback_allowed,
     _sync_generation_semaphore,
@@ -65,6 +69,7 @@ class ApiAttemptRecord:
     http_status: int | None
     error_message: str
     duration_ms: int | None
+    response_preview: str = ""
 
 
 def _clip_error_message(message: str) -> str:
@@ -287,10 +292,16 @@ def _poll_video_provider_once(db, *, task: VideoTask, config) -> tuple[str, dict
         },
     )
     request_kwargs = build_external_poll_request_kwargs(rendered)
+    response = None
     try:
         with httpx.Client(timeout=settings.AI_TIMEOUT, trust_env=False) as client:
             response = client.request(rendered.method, rendered.request_url, **request_kwargs)
         if response.status_code < 200 or response.status_code >= 300:
+            _update_current_video_attempt_response_preview(
+                db,
+                task,
+                _build_attempt_response_preview(response.text or ""),
+            )
             message = _clip_error_message(
                 _compose_http_error(f"异步视频轮询返回 HTTP {response.status_code}", response.text or "")
             )
@@ -300,6 +311,12 @@ def _poll_video_provider_once(db, *, task: VideoTask, config) -> tuple[str, dict
             return "deferred", None, ""
         payload = response.json()
     except Exception as exc:
+        if response is not None:
+            _update_current_video_attempt_response_preview(
+                db,
+                task,
+                _build_attempt_response_preview(response.text or ""),
+            )
         message = _clip_error_message(f"异步视频轮询异常: {exc}")
         if _video_poll_timed_out(task, config):
             return "failed", None, message
@@ -308,7 +325,9 @@ def _poll_video_provider_once(db, *, task: VideoTask, config) -> tuple[str, dict
 
     provider_status = _normalize_status(_extract_text_value(payload, config.result_status_field or "")) or "processing"
     task.provider_status = provider_status
-    task.provider_response_preview = _clip_response_preview(payload)
+    attempt_preview = _build_attempt_response_preview(payload)
+    task.provider_response_preview = attempt_preview
+    _update_current_video_attempt_response_preview(db, task, attempt_preview)
     task.provider_error_message = ""
     task.last_polled_at = now_local()
     task.poll_count = int(task.poll_count or 0) + 1
@@ -337,7 +356,7 @@ def _poll_video_provider_once(db, *, task: VideoTask, config) -> tuple[str, dict
     return "deferred", None, ""
 
 
-def _submit_async_video_generation_api_once(db, *, config, task: VideoTask) -> tuple[bool, str, int | None, int | None]:
+def _submit_async_video_generation_api_once(db, *, config, task: VideoTask) -> tuple[bool, str, int | None, int | None, str]:
     request_started_perf = time.perf_counter()
     try:
         mapped_resolution = resolve_mapped_video_resolution(db, task.model or "", task.resolution or "")
@@ -379,16 +398,38 @@ def _submit_async_video_generation_api_once(db, *, config, task: VideoTask) -> t
         duration_ms = max(int(round((time.perf_counter() - request_started_perf) * 1000)), 0)
         success_statuses = parse_http_statuses_json(config.submit_success_statuses_json) or [200, 201, 202]
         if response.status_code not in success_statuses:
-            return False, _clip_error_message(_compose_http_error(f"异步视频提交返回 HTTP {response.status_code}", response.text or "")), response.status_code, duration_ms
-        payload = response.json()
+            return (
+                False,
+                _clip_error_message(_compose_http_error(f"异步视频提交返回 HTTP {response.status_code}", response.text or "")),
+                response.status_code,
+                duration_ms,
+                _build_attempt_response_preview(response.text or ""),
+            )
+        try:
+            payload = response.json()
+        except Exception as exc:
+            return (
+                False,
+                _clip_error_message(f"异步视频提交响应不是合法 JSON: {exc}"),
+                response.status_code,
+                duration_ms,
+                _build_attempt_response_preview(response.text or ""),
+            )
+        response_preview = _build_attempt_response_preview(payload)
         provider_task_id = _extract_text_value(payload, config.task_id_field or "")
         if not provider_task_id:
-            return False, _clip_error_message(_compose_result_error("异步视频提交成功，但未解析到第三方任务 ID", payload)), response.status_code, duration_ms
+            return (
+                False,
+                _clip_error_message(_compose_result_error("异步视频提交成功，但未解析到第三方任务 ID", payload)),
+                response.status_code,
+                duration_ms,
+                response_preview,
+            )
         poll_interval_seconds = max(int(config.poll_interval_seconds or 5), 1)
         task.provider_api_config_id = config.id
         task.provider_task_id = provider_task_id
         task.provider_status = _extract_text_value(payload, config.result_status_field or "") or "submitted"
-        task.provider_response_preview = _clip_response_preview(payload)
+        task.provider_response_preview = response_preview
         task.provider_error_message = ""
         task.request_started_at = now_local()
         task.poll_count = 0
@@ -396,10 +437,10 @@ def _submit_async_video_generation_api_once(db, *, config, task: VideoTask) -> t
         task.next_poll_at = now_local() + timedelta(seconds=poll_interval_seconds)
         db.commit()
         duration_ms = max(int(round((time.perf_counter() - request_started_perf) * 1000)), 0)
-        return True, "", None, duration_ms
+        return True, "", None, duration_ms, response_preview
     except Exception as exc:
         duration_ms = max(int(round((time.perf_counter() - request_started_perf) * 1000)), 0)
-        return False, _clip_error_message(f"异步视频提交异常: {exc}"), None, duration_ms
+        return False, _clip_error_message(f"异步视频提交异常: {exc}"), None, duration_ms, ""
 
 
 def _record_api_attempts(db, *, task: VideoTask, attempts: list[ApiAttemptRecord]) -> None:
@@ -408,19 +449,20 @@ def _record_api_attempts(db, *, task: VideoTask, attempts: list[ApiAttemptRecord
     used_fallback = False
     for attempt in attempts:
         used_fallback = used_fallback or attempt.is_fallback
-        db.add(
-            VideoTaskApiAttempt(
-                task_id=task.id,
-                api_config_id=attempt.api_config_id,
-                api_config_name=attempt.api_config_name,
-                attempt_index=attempt.attempt_index,
-                is_fallback=attempt.is_fallback,
-                status=attempt.status,
-                http_status=attempt.http_status,
-                error_message=attempt.error_message,
-                duration_ms=attempt.duration_ms,
-            )
+        row = VideoTaskApiAttempt(
+            task_id=task.id,
+            api_config_id=attempt.api_config_id,
+            api_config_name=attempt.api_config_name,
+            attempt_index=attempt.attempt_index,
+            is_fallback=attempt.is_fallback,
+            status=attempt.status,
+            http_status=attempt.http_status,
+            error_message=attempt.error_message,
+            duration_ms=attempt.duration_ms,
         )
+        db.add(row)
+        db.flush()
+        save_video_attempt_response_preview(db, row.id, attempt.response_preview or "")
     task.used_fallback_api = used_fallback
     db.add(task)
 
@@ -431,8 +473,8 @@ def _elapsed_ms_since(started_at) -> int | None:
     return max(int((now_local() - started_at).total_seconds() * 1000), 0)
 
 
-def _mark_current_video_attempt_terminal(db, task: VideoTask, *, status: str, error_message: str = "") -> None:
-    attempt = (
+def _current_video_attempt(db, task: VideoTask) -> VideoTaskApiAttempt | None:
+    return (
         db.query(VideoTaskApiAttempt)
         .filter(
             VideoTaskApiAttempt.task_id == task.id,
@@ -441,6 +483,21 @@ def _mark_current_video_attempt_terminal(db, task: VideoTask, *, status: str, er
         .order_by(VideoTaskApiAttempt.attempt_index.desc(), VideoTaskApiAttempt.id.desc())
         .first()
     )
+
+
+def _update_current_video_attempt_response_preview(db, task: VideoTask, preview: str) -> None:
+    cleaned = (preview or "").strip()
+    if not cleaned:
+        return
+    task.provider_response_preview = cleaned
+    attempt = _current_video_attempt(db, task)
+    if not attempt:
+        return
+    save_video_attempt_response_preview(db, attempt.id, cleaned)
+
+
+def _mark_current_video_attempt_terminal(db, task: VideoTask, *, status: str, error_message: str = "") -> None:
+    attempt = _current_video_attempt(db, task)
     if not attempt:
         return
     attempt.status = status
@@ -532,12 +589,14 @@ def _schedule_video_poll(task_id: int, *, delay_seconds: int) -> None:
 def _submit_video_configs(db, task: VideoTask, configs_to_try: list[tuple[object, bool]], *, attempt_start: int = 1) -> tuple[bool, str]:
     last_error = "视频生成失败"
     for offset, (config, is_fallback) in enumerate(configs_to_try):
-        submitted, error_message, http_status, duration_ms = _submit_async_video_generation_api_once(
+        submitted, error_message, http_status, duration_ms, response_preview = _submit_async_video_generation_api_once(
             db,
             config=config,
             task=task,
         )
         last_error = error_message or last_error
+        if response_preview:
+            task.provider_response_preview = response_preview
         _record_api_attempts(
             db,
             task=task,
@@ -551,6 +610,7 @@ def _submit_video_configs(db, task: VideoTask, configs_to_try: list[tuple[object
                     http_status=http_status,
                     error_message="" if submitted else _clip_error_message(error_message),
                     duration_ms=duration_ms,
+                    response_preview=response_preview,
                 )
             ],
         )

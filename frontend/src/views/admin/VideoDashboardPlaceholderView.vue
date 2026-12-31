@@ -1140,6 +1140,7 @@ watch(filterSignature, async () => {
       :item="detailItem"
       :model-options="modelOptions"
       :show-reedit="false"
+      show-attempt-response-preview
       :has-prev="hasDetailPrev"
       :has-next="hasDetailNext"
       @update:open="detailOpen = $event"

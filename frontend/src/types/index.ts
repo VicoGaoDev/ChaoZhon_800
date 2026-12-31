@@ -1743,6 +1743,7 @@ export interface VideoTaskApiAttempt {
   http_status?: number | null;
   error_message?: string;
   duration_ms?: number | null;
+  response_preview?: string;
   created_at?: string | null;
 }
 

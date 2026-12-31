@@ -40,6 +40,7 @@ class VideoTaskApiAttemptOut(BaseModel):
     http_status: int | None = None
     error_message: str = ""
     duration_ms: int | None = None
+    response_preview: str = ""
     created_at: datetime | None = None
 
 

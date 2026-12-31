@@ -538,7 +538,7 @@ def admin_video_task_detail(
 ):
     expire_stale_video_tasks(db)
     task = get_video_task_detail(db, task_id)
-    return serialize_video_task(task)
+    return serialize_video_task(task, include_response_preview=True)
 
 
 @router.get("/invite-rewards", response_model=dict)

@@ -4429,7 +4429,11 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
                       />
                       <template v-else>
                         <CloudUploadOutlined class="upload-add-icon" style="font-size: 22px" />
-                        <span>{{ referenceDragActive ? "松开上传" : "拖拽或点击" }}</span>
+                        <span v-if="referenceDragActive">松开上传</span>
+                        <span v-else class="upload-add-label">
+                          <span class="upload-add-label-idle">上传</span>
+                          <span class="upload-add-label-hover">拖拽/点击/<br>粘贴</span>
+                        </span>
                       </template>
                     </div>
                     <div class="upload-add-extras">
@@ -6894,6 +6898,34 @@ watch(() => auth.isLoggedIn, (isLoggedIn) => {
 
 .generate-config-panel .upload-add-icon {
   color: currentColor;
+}
+
+.generate-config-panel .upload-add-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.25em;
+  text-align: center;
+}
+
+.generate-config-panel .upload-add-label-hover {
+  display: none;
+  max-width: 68px;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.generate-config-panel .upload-add:hover .upload-add-label-idle,
+.generate-config-panel .upload-add:focus-visible .upload-add-label-idle,
+.generate-config-panel .upload-add:focus-within .upload-add-label-idle {
+  display: none;
+}
+
+.generate-config-panel .upload-add:hover .upload-add-label-hover,
+.generate-config-panel .upload-add:focus-visible .upload-add-label-hover,
+.generate-config-panel .upload-add:focus-within .upload-add-label-hover {
+  display: block;
 }
 
 .generate-config-panel .upload-add-group {

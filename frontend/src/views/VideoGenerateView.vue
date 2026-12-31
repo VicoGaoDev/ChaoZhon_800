@@ -29,6 +29,7 @@ import { isSupportedImageUploadFile } from "@/api/upload";
 import ImageSourceActionSheet from "@/components/generate/ImageSourceActionSheet.vue";
 import { createUserPrompt } from "@/api/userPrompts";
 import { getVideoTaskScenes } from "@/api/videoConfig";
+import { readClipboardImageFiles } from "@/composables/useImageDropTarget";
 import { useImageSourcePicker } from "@/composables/useImageSourcePicker";
 import { useUserAssets } from "@/composables/useUserAssets";
 import { triggerDirectDownload } from "@/lib/directDownload";
@@ -876,6 +877,34 @@ async function handleFrameDrop(event: DragEvent, slot: 0 | 1) {
   await processReferenceFiles(files, slot);
 }
 
+function canUseVideoReferenceImages() {
+  return generateMode.value === "imageToVideo" || generateMode.value === "firstLastFrame";
+}
+
+function getFirstEmptyFrameSlot(): 0 | 1 | null {
+  if (!firstLastFrameItems.value[0]) return 0;
+  if (!firstLastFrameItems.value[1]) return 1;
+  return null;
+}
+
+async function handleReferencePaste(event: ClipboardEvent) {
+  if (!canUseVideoReferenceImages()) return;
+  const files = readClipboardImageFiles(event);
+  if (!files.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (generateMode.value === "firstLastFrame") {
+    const slot = getFirstEmptyFrameSlot();
+    if (slot === null) {
+      message.warning("首帧和尾帧均已选择图片");
+      return;
+    }
+    await processReferenceFiles(files, slot);
+    return;
+  }
+  await processReferenceFiles(files);
+}
+
 function ensureSceneDefaults() {
   if (!filteredTaskScenes.value.length) {
     selectedModel.value = "";
@@ -1328,6 +1357,7 @@ onMounted(() => {
   if (typeof window !== "undefined") {
     window.addEventListener("resize", updateViewportWidth);
     window.addEventListener("focus", handleFilePickerFocusReturn);
+    window.addEventListener("paste", handleReferencePaste);
     document.addEventListener("visibilitychange", handleDocumentVisibilityChange);
   }
   void loadSceneConfigs().then(() => {
@@ -1341,6 +1371,7 @@ onBeforeUnmount(() => {
   if (typeof window !== "undefined") {
     window.removeEventListener("resize", updateViewportWidth);
     window.removeEventListener("focus", handleFilePickerFocusReturn);
+    window.removeEventListener("paste", handleReferencePaste);
     document.removeEventListener("visibilitychange", handleDocumentVisibilityChange);
   }
   clearFilePickerRecoveryTimer();
@@ -1443,7 +1474,7 @@ onBeforeUnmount(() => {
                     <div class="panel-head">
                       <div class="panel-head-main">
                         <h3>参考图</h3>
-                        <span class="panel-hint">(最多 {{ maxReferenceImages }} 张，支持拖拽上传)</span>
+                        <span class="panel-hint">(最多 {{ maxReferenceImages }} 张，支持拖拽/粘贴上传)</span>
                       </div>
                       <div class="panel-head-actions">
                         <a-tooltip title="我的素材">
@@ -1503,7 +1534,11 @@ onBeforeUnmount(() => {
                         <a-spin v-if="referencePickerOpening" />
                         <template v-else>
                           <CloudUploadOutlined class="upload-add-icon" style="font-size: 22px" />
-                          <span>{{ referenceDragActive ? "松开上传" : "拖拽或点击" }}</span>
+                          <span v-if="referenceDragActive">松开上传</span>
+                          <span v-else class="upload-add-label">
+                            <span class="upload-add-label-idle">上传</span>
+                            <span class="upload-add-label-hover">拖拽/点击/<br>粘贴</span>
+                          </span>
                         </template>
                       </div>
                     </div>
@@ -1516,7 +1551,7 @@ onBeforeUnmount(() => {
                     <div class="panel-head">
                       <h3>首尾帧</h3>
                       <div class="panel-head-actions">
-                        <span class="panel-hint">首帧和尾帧各 1 张，支持拖拽上传</span>
+                        <span class="panel-hint">首帧和尾帧各 1 张，支持拖拽/粘贴上传</span>
                       </div>
                     </div>
 
@@ -1573,7 +1608,11 @@ onBeforeUnmount(() => {
                           <a-spin v-if="referencePickerOpening" />
                           <template v-else>
                             <CloudUploadOutlined class="upload-add-icon" style="font-size: 22px" />
-                            <span>{{ frameDragActive === slot ? "松开上传" : `上传${slot === 0 ? "首帧" : "尾帧"}` }}</span>
+                            <span v-if="frameDragActive === slot">松开上传</span>
+                            <span v-else class="upload-add-label">
+                              <span class="upload-add-label-idle">上传</span>
+                              <span class="upload-add-label-hover">拖拽/点击/<br>粘贴</span>
+                            </span>
                           </template>
                         </div>
                         <a-tooltip title="我的素材">
@@ -2645,6 +2684,44 @@ onBeforeUnmount(() => {
 
 .upload-add-icon {
   color: currentColor;
+}
+
+.upload-add-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.25em;
+  text-align: center;
+}
+
+.upload-add-label-hover {
+  display: none;
+  max-width: 68px;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.upload-add:hover .upload-add-label-idle,
+.upload-add:focus-visible .upload-add-label-idle,
+.upload-add:focus-within .upload-add-label-idle {
+  display: none;
+}
+
+.upload-add:hover .upload-add-label-hover,
+.upload-add:focus-visible .upload-add-label-hover,
+.upload-add:focus-within .upload-add-label-hover {
+  display: block;
+}
+
+.frame-upload-add .upload-add-label-hover {
+  max-width: none;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.frame-upload-add .upload-add-label-hover br {
+  display: none;
 }
 
 .frame-upload-grid {

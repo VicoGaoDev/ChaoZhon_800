@@ -868,6 +868,7 @@ onMounted(async () => {
     :loading="videoDetailLoading"
     :model-options="modelOptions"
     :show-reedit="false"
+    show-attempt-response-preview
     @update:open="videoDetailOpen = $event"
   />
 </template>

@@ -2325,11 +2325,20 @@ def _ensure_video_task_api_attempt_schema():
         _ensure_video_external_api_config_schema()
         inspector = inspect(engine)
         table_names = set(inspector.get_table_names())
-    if "video_task_api_attempts" in table_names:
-        return
-    from app.models.video_task_api_attempt import VideoTaskApiAttempt
+    if "video_task_api_attempts" not in table_names:
+        from app.models.video_task_api_attempt import VideoTaskApiAttempt
 
-    VideoTaskApiAttempt.__table__.create(bind=engine)
+        VideoTaskApiAttempt.__table__.create(bind=engine)
+        inspector = inspect(engine)
+    attempt_columns = {col["name"] for col in inspector.get_columns("video_task_api_attempts")}
+    if "response_preview" not in attempt_columns:
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE video_task_api_attempts ADD COLUMN response_preview TEXT"))
+        except Exception:
+            error_logger.exception(
+                "Unable to add video_task_api_attempts.response_preview; apply docs/sql/migrations/2026-12-23-001__add-video-attempt-response-preview.sql"
+            )
 
 
 

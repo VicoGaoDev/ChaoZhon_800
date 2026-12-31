@@ -689,6 +689,7 @@ onBeforeUnmount(() => {
       :open="detailOpen"
       :item="detailItem"
       :model-options="detailModelOptions"
+      show-attempt-response-preview
       :has-prev="hasDetailPrev"
       :has-next="hasDetailNext"
       @update:open="detailOpen = $event"
