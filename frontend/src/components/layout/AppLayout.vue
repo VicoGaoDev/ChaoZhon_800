@@ -76,6 +76,7 @@ import {
   CheckOutlined,
   ShareAltOutlined,
   TagsOutlined,
+  BellOutlined,
   BulbOutlined,
   ClockCircleOutlined,
 } from "@ant-design/icons-vue";
@@ -287,65 +288,167 @@ function handleMoreFeatureMenu({ key }: { key: string }) {
   }
 }
 
+const ADMIN_TEMPLATE_MENU_KEY = "admin-template";
+const ADMIN_USER_DATA_MENU_KEY = "admin-user-data";
+const ADMIN_ANALYTICS_MENU_KEY = "admin-analytics";
+const ADMIN_THIRD_PARTY_MENU_KEY = "admin-third-party";
+const ADMIN_NOTICE_MENU_KEY = "admin-notice";
+const ADMIN_SYSTEM_MENU_KEY = "admin-system";
+
 const adminMenuItems = computed(() =>
   [
-    { key: "/admin/templates", label: "模版管理", icon: PictureOutlined, superAdminOnly: false },
+    { key: "/admin/templates", label: "图片模版", icon: PictureOutlined, superAdminOnly: false },
     { key: "/admin/prompt-optimize", label: "提示词优化", icon: ThunderboltOutlined, superAdminOnly: false },
+    { key: "/admin/example-canvases", label: "示例画布", icon: AppstoreOutlined, superAdminOnly: false },
     { key: "/admin/users", label: "用户管理", icon: TeamOutlined, superAdminOnly: false },
     { key: "/admin/user-tasks", label: "用户任务", icon: PictureOutlined, superAdminOnly: false },
     { key: "/admin/user-videos", label: "用户视频", icon: VideoCameraOutlined, superAdminOnly: false },
     { key: "/admin/user-canvases", label: "用户画布", icon: AppstoreOutlined, superAdminOnly: false },
-    { key: "/admin/example-canvases", label: "示例画布", icon: AppstoreOutlined, superAdminOnly: false },
     { key: "/admin/user-conversations", label: "用户对话", icon: CommentOutlined, superAdminOnly: false },
     { key: "/admin/overview", label: "固定概览", icon: DashboardOutlined, superAdminOnly: false },
     { key: "/admin/dashboard", label: "数据统计", icon: BarChartOutlined, superAdminOnly: false },
     { key: "/admin/video-dashboard", label: "视频数据", icon: VideoCameraOutlined, superAdminOnly: false },
     { key: "/admin/error-analytics", label: "错误统计", icon: BugOutlined, superAdminOnly: false },
-    { key: "/admin/general-settings", label: "通用设置", icon: SettingOutlined, superAdminOnly: false },
-    { key: "/admin/activities", label: "活动管理", icon: GiftOutlined, superAdminOnly: false },
+    { key: "/admin/invite-rewards", label: "邀请奖励", icon: ShareAltOutlined, superAdminOnly: false },
+    { key: "/admin/cos-config", label: "COS 配置", icon: CloudUploadOutlined, superAdminOnly: true },
+    { key: "/admin/external-api-configs", label: "生图接口", icon: KeyOutlined, superAdminOnly: true },
+    { key: "/admin/video-api-configs", label: "视频接口", icon: VideoCameraOutlined, superAdminOnly: true },
+    { key: "/admin/chat-api-configs", label: "对话接口", icon: MessageOutlined, superAdminOnly: true },
     { key: "/admin/redeem-keys", label: "兑换码", icon: GiftOutlined, superAdminOnly: false },
     { key: "/admin/payment-orders", label: "购买订单", icon: AccountBookOutlined, superAdminOnly: false },
-    { key: "/admin/invite-rewards", label: "邀请奖励", icon: ShareAltOutlined, superAdminOnly: false },
     { key: "/admin/feedbacks", label: "用户反馈", icon: MessageOutlined, superAdminOnly: false },
     { key: "/admin/system-messages", label: "系统邮件", icon: MailOutlined, superAdminOnly: false },
-    { key: "/admin/cos-config", label: "COS 配置", icon: CloudUploadOutlined, superAdminOnly: true },
-    { key: "/admin/external-api-configs", label: "接口管理", icon: KeyOutlined, superAdminOnly: true },
-    { key: "/admin/video-api-configs", label: "视频接口", icon: VideoCameraOutlined, superAdminOnly: true },
+    { key: "/admin/general-settings", label: "通用设置", icon: SettingOutlined, superAdminOnly: false },
+    { key: "/admin/activities", label: "活动管理", icon: GiftOutlined, superAdminOnly: false },
     { key: "/admin/generation-scene-categories", label: "生图分类", icon: TagsOutlined, superAdminOnly: true },
-    { key: "/admin/chat-api-configs", label: "对话接口", icon: MessageOutlined, superAdminOnly: true },
   ].filter((item) => !item.superAdminOnly || isSuperAdmin.value)
 );
-const adminMenuGroups = computed(() =>
-  [
-    {
-      key: "admin-templates",
-      label: "模版管理",
-      icon: PictureOutlined,
-      itemKeys: ["/admin/templates", "/admin/prompt-optimize", "/admin/example-canvases"],
-    },
-    {
-      key: "admin-users",
-      label: "用户数据",
-      icon: TeamOutlined,
-      itemKeys: ["/admin/users", "/admin/user-tasks", "/admin/user-videos", "/admin/user-canvases", "/admin/user-conversations", "/admin/feedbacks", "/admin/system-messages"],
-    },
-    {
-      key: "admin-analytics",
-      label: "数据统计",
-      icon: BarChartOutlined,
-      itemKeys: ["/admin/overview", "/admin/dashboard", "/admin/video-dashboard", "/admin/error-analytics", "/admin/redeem-keys", "/admin/payment-orders", "/admin/invite-rewards"],
-    },
-    {
-      key: "admin-third-party",
-      label: "第三方管理",
-      icon: KeyOutlined,
-      itemKeys: ["/admin/general-settings", "/admin/activities", "/admin/cos-config", "/admin/external-api-configs", "/admin/video-api-configs", "/admin/generation-scene-categories", "/admin/chat-api-configs"],
-    },
-  ].map((group) => ({
-    ...group,
-    items: adminMenuItems.value.filter((item) => group.itemKeys.includes(item.key)),
-  })).filter((group) => group.items.length > 0)
+
+function pickAdminMenuItems(keys: string[]) {
+  const lookup = new Map(adminMenuItems.value.map((item) => [item.key, item]));
+  return keys
+    .map((key) => lookup.get(key))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
+const adminMenuTemplateItems = computed(() =>
+  pickAdminMenuItems(["/admin/templates", "/admin/prompt-optimize", "/admin/example-canvases"])
 );
+const adminMenuUserDataItems = computed(() =>
+  pickAdminMenuItems([
+    "/admin/users",
+    "/admin/user-tasks",
+    "/admin/user-videos",
+    "/admin/user-canvases",
+    "/admin/user-conversations",
+  ])
+);
+const adminMenuAnalyticsItems = computed(() =>
+  pickAdminMenuItems([
+    "/admin/overview",
+    "/admin/dashboard",
+    "/admin/video-dashboard",
+    "/admin/error-analytics",
+  ])
+);
+const adminMenuPromoDataItems = computed(() =>
+  pickAdminMenuItems(["/admin/invite-rewards"])
+);
+const adminMenuConfigItems = computed(() =>
+  pickAdminMenuItems([
+    "/admin/cos-config",
+    "/admin/external-api-configs",
+    "/admin/video-api-configs",
+    "/admin/chat-api-configs",
+  ])
+);
+const adminMenuBusinessItems = computed(() =>
+  pickAdminMenuItems(["/admin/redeem-keys", "/admin/payment-orders"])
+);
+const adminMenuNoticeItems = computed(() =>
+  pickAdminMenuItems(["/admin/feedbacks", "/admin/system-messages"])
+);
+const adminMenuSystemItems = computed(() =>
+  pickAdminMenuItems([
+    "/admin/general-settings",
+    "/admin/activities",
+    "/admin/generation-scene-categories",
+  ])
+);
+
+const isAdminTemplateRoute = computed(() =>
+  route.path.startsWith("/admin/templates")
+  || route.path.startsWith("/admin/prompt-optimize")
+  || route.path.startsWith("/admin/example-canvases")
+);
+const isAdminUserDataRoute = computed(() =>
+  route.path.startsWith("/admin/users")
+  || route.path.startsWith("/admin/user-tasks")
+  || route.path.startsWith("/admin/user-videos")
+  || route.path.startsWith("/admin/user-canvases")
+  || route.path.startsWith("/admin/user-conversations")
+);
+const isAdminAnalyticsRoute = computed(() =>
+  route.path.startsWith("/admin/overview")
+  || route.path.startsWith("/admin/dashboard")
+  || route.path.startsWith("/admin/video-dashboard")
+  || route.path.startsWith("/admin/error-analytics")
+  || route.path.startsWith("/admin/invite-rewards")
+);
+const isAdminThirdPartyRoute = computed(() =>
+  route.path.startsWith("/admin/cos-config")
+  || route.path.startsWith("/admin/external-api-configs")
+  || route.path.startsWith("/admin/video-api-configs")
+  || route.path.startsWith("/admin/chat-api-configs")
+);
+const isAdminNoticeRoute = computed(() =>
+  route.path.startsWith("/admin/feedbacks")
+  || route.path.startsWith("/admin/system-messages")
+);
+const isAdminSystemRoute = computed(() =>
+  route.path.startsWith("/admin/general-settings")
+  || route.path.startsWith("/admin/activities")
+  || route.path.startsWith("/admin/generation-scene-categories")
+);
+const adminMenuOpenKeys = ref<string[]>([
+  ...(isAdminTemplateRoute.value ? [ADMIN_TEMPLATE_MENU_KEY] : []),
+  ...(isAdminUserDataRoute.value ? [ADMIN_USER_DATA_MENU_KEY] : []),
+  ...(isAdminAnalyticsRoute.value ? [ADMIN_ANALYTICS_MENU_KEY] : []),
+  ...(isAdminThirdPartyRoute.value ? [ADMIN_THIRD_PARTY_MENU_KEY] : []),
+  ...(isAdminNoticeRoute.value ? [ADMIN_NOTICE_MENU_KEY] : []),
+  ...(isAdminSystemRoute.value ? [ADMIN_SYSTEM_MENU_KEY] : []),
+]);
+
+watch(isAdminTemplateRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_TEMPLATE_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_TEMPLATE_MENU_KEY];
+  }
+});
+watch(isAdminUserDataRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_USER_DATA_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_USER_DATA_MENU_KEY];
+  }
+});
+watch(isAdminAnalyticsRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_ANALYTICS_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_ANALYTICS_MENU_KEY];
+  }
+});
+watch(isAdminThirdPartyRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_THIRD_PARTY_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_THIRD_PARTY_MENU_KEY];
+  }
+});
+watch(isAdminNoticeRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_NOTICE_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_NOTICE_MENU_KEY];
+  }
+});
+watch(isAdminSystemRoute, (active) => {
+  if (active && !adminMenuOpenKeys.value.includes(ADMIN_SYSTEM_MENU_KEY)) {
+    adminMenuOpenKeys.value = [...adminMenuOpenKeys.value, ADMIN_SYSTEM_MENU_KEY];
+  }
+});
 
 const hasAdminUnresolvedFeedback = computed(() => adminUnresolvedFeedbackCount.value > 0);
 const hasUserUnreadFeedback = computed(() => userCompletedUnreadFeedbackCount.value > 0);
@@ -476,8 +579,13 @@ function handleMenuClick({ key }: { key: string }) {
 }
 
 function handleAdminMenu({ key }: { key: string }) {
+  if (!key.startsWith("/")) return;
   mobileDrawerOpen.value = false;
   router.push(key);
+}
+
+function handleAdminMenuOpenChange(keys: string[]) {
+  adminMenuOpenKeys.value = keys;
 }
 
 function handleUserMenu({ key }: { key: string }) {
@@ -1301,7 +1409,7 @@ watch(purchaseDialogOpen, (open) => {
             邀请奖励
           </a-button>
           <div v-if="auth.isLoggedIn && isAdmin" class="desktop-admin-entry">
-            <a-dropdown :trigger="['hover']" overlay-class-name="warm-dropdown admin-cascade-dropdown">
+            <a-dropdown :trigger="['hover']" overlay-class-name="warm-dropdown">
               <a-badge :count="adminUnresolvedFeedbackCount" :offset="[-2, 2]" :show-zero="false">
                 <a-button class="admin-btn" type="text" shape="circle" aria-label="admin-menu">
                   <template #icon><SettingOutlined /></template>
@@ -1309,29 +1417,82 @@ watch(purchaseDialogOpen, (open) => {
               </a-badge>
               <template #overlay>
                 <a-menu :selected-keys="adminSelectedKeys" @click="handleAdminMenu">
-                  <a-sub-menu v-for="group in adminMenuGroups" :key="group.key" popup-class-name="admin-cascade-submenu">
-                    <template #title>
-                      <component :is="group.icon" />
-                      <span style="margin-left: 8px">{{ group.label }}</span>
-                    </template>
+                  <a-sub-menu :key="ADMIN_TEMPLATE_MENU_KEY" popup-class-name="warm-dropdown">
+                    <template #icon><PictureOutlined /></template>
+                    <template #title>模版管理</template>
+                    <a-menu-item v-for="item in adminMenuTemplateItems" :key="item.key">
+                      <template #icon><component :is="item.icon" /></template>
+                      {{ item.label }}
+                    </a-menu-item>
+                  </a-sub-menu>
+                  <a-sub-menu :key="ADMIN_USER_DATA_MENU_KEY" popup-class-name="warm-dropdown">
+                    <template #icon><TeamOutlined /></template>
+                    <template #title>用户数据</template>
+                    <a-menu-item v-for="item in adminMenuUserDataItems" :key="item.key">
+                      <template #icon><component :is="item.icon" /></template>
+                      {{ item.label }}
+                    </a-menu-item>
+                  </a-sub-menu>
+                  <a-sub-menu :key="ADMIN_ANALYTICS_MENU_KEY" popup-class-name="warm-dropdown">
+                    <template #icon><BarChartOutlined /></template>
+                    <template #title>数据统计</template>
+                    <a-menu-item v-for="item in adminMenuAnalyticsItems" :key="item.key">
+                      <template #icon><component :is="item.icon" /></template>
+                      {{ item.label }}
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item v-for="item in adminMenuPromoDataItems" :key="item.key">
+                      <template #icon><component :is="item.icon" /></template>
+                      {{ item.label }}
+                    </a-menu-item>
+                  </a-sub-menu>
+                  <template v-if="adminMenuConfigItems.length">
+                    <a-sub-menu :key="ADMIN_THIRD_PARTY_MENU_KEY" popup-class-name="warm-dropdown">
+                      <template #icon><KeyOutlined /></template>
+                      <template #title>第三方管理</template>
+                      <a-menu-item v-for="item in adminMenuConfigItems" :key="item.key">
+                        <template #icon><component :is="item.icon" /></template>
+                        {{ item.label }}
+                      </a-menu-item>
+                    </a-sub-menu>
+                  </template>
+                  <a-menu-divider />
+                  <a-menu-item v-for="item in adminMenuBusinessItems" :key="item.key">
+                    <template #icon><component :is="item.icon" /></template>
+                    {{ item.label }}
+                  </a-menu-item>
+                  <a-menu-divider />
+                  <a-sub-menu :key="ADMIN_NOTICE_MENU_KEY" popup-class-name="warm-dropdown">
+                    <template #icon><BellOutlined /></template>
+                    <template #title>通知中心</template>
                     <a-menu-item
-                      v-for="item in group.items"
+                      v-for="item in adminMenuNoticeItems"
                       :key="item.key"
                       :class="{ 'admin-feedback-dropdown-item': item.key === '/admin/feedbacks' }"
                     >
-                      <component :is="item.icon" />
-                      <template v-if="item.key === '/admin/feedbacks'">
-                        <span class="admin-menu-feedback-label">{{ item.label }}</span>
+                      <template #icon><component :is="item.icon" /></template>
+                      <span v-if="item.key === '/admin/feedbacks'" class="admin-menu-feedback-label">
+                        <span>{{ item.label }}</span>
                         <a-badge
                           v-if="hasAdminUnresolvedFeedback"
-                          class="admin-menu-feedback-badge"
                           :count="adminUnresolvedFeedbackCount"
                           :number-style="{ backgroundColor: '#ff4d4f', color: '#fff' }"
                         />
-                      </template>
-                      <span v-else style="margin-left: 8px">{{ item.label }}</span>
+                      </span>
+                      <template v-else>{{ item.label }}</template>
                     </a-menu-item>
                   </a-sub-menu>
+                  <template v-if="adminMenuSystemItems.length">
+                    <a-menu-divider />
+                    <a-sub-menu :key="ADMIN_SYSTEM_MENU_KEY" popup-class-name="warm-dropdown">
+                      <template #icon><SettingOutlined /></template>
+                      <template #title>系统设置</template>
+                      <a-menu-item v-for="item in adminMenuSystemItems" :key="item.key">
+                        <template #icon><component :is="item.icon" /></template>
+                        {{ item.label }}
+                      </a-menu-item>
+                    </a-sub-menu>
+                  </template>
                 </a-menu>
               </template>
             </a-dropdown>
@@ -1588,7 +1749,7 @@ watch(purchaseDialogOpen, (open) => {
           :auto-adjust-overflow="false"
           :align="{ offset: [12, 0], overflow: { adjustX: false, adjustY: false } }"
           :get-popup-container="getDropdownPopupContainer"
-          overlay-class-name="warm-dropdown admin-cascade-dropdown"
+          overlay-class-name="warm-dropdown"
         >
           <a-badge :count="adminUnresolvedFeedbackCount" :offset="[-8, 2]" :show-zero="false">
             <button type="button" class="canvas-side-nav-item canvas-side-nav-action">
@@ -1598,29 +1759,82 @@ watch(purchaseDialogOpen, (open) => {
           </a-badge>
           <template #overlay>
             <a-menu :selected-keys="adminSelectedKeys" @click="handleAdminMenu">
-              <a-sub-menu v-for="group in adminMenuGroups" :key="group.key" popup-class-name="admin-cascade-submenu">
-                <template #title>
-                  <component :is="group.icon" />
-                  <span style="margin-left: 8px">{{ group.label }}</span>
-                </template>
+              <a-sub-menu :key="ADMIN_TEMPLATE_MENU_KEY" popup-class-name="warm-dropdown">
+                <template #icon><PictureOutlined /></template>
+                <template #title>模版管理</template>
+                <a-menu-item v-for="item in adminMenuTemplateItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+              </a-sub-menu>
+              <a-sub-menu :key="ADMIN_USER_DATA_MENU_KEY" popup-class-name="warm-dropdown">
+                <template #icon><TeamOutlined /></template>
+                <template #title>用户数据</template>
+                <a-menu-item v-for="item in adminMenuUserDataItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+              </a-sub-menu>
+              <a-sub-menu :key="ADMIN_ANALYTICS_MENU_KEY" popup-class-name="warm-dropdown">
+                <template #icon><BarChartOutlined /></template>
+                <template #title>数据统计</template>
+                <a-menu-item v-for="item in adminMenuAnalyticsItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+                <a-menu-divider />
+                <a-menu-item v-for="item in adminMenuPromoDataItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+              </a-sub-menu>
+              <template v-if="adminMenuConfigItems.length">
+                <a-sub-menu :key="ADMIN_THIRD_PARTY_MENU_KEY" popup-class-name="warm-dropdown">
+                  <template #icon><KeyOutlined /></template>
+                  <template #title>第三方管理</template>
+                  <a-menu-item v-for="item in adminMenuConfigItems" :key="item.key">
+                    <template #icon><component :is="item.icon" /></template>
+                    {{ item.label }}
+                  </a-menu-item>
+                </a-sub-menu>
+              </template>
+              <a-menu-divider />
+              <a-menu-item v-for="item in adminMenuBusinessItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                {{ item.label }}
+              </a-menu-item>
+              <a-menu-divider />
+              <a-sub-menu :key="ADMIN_NOTICE_MENU_KEY" popup-class-name="warm-dropdown">
+                <template #icon><BellOutlined /></template>
+                <template #title>通知中心</template>
                 <a-menu-item
-                  v-for="item in group.items"
+                  v-for="item in adminMenuNoticeItems"
                   :key="item.key"
                   :class="{ 'admin-feedback-dropdown-item': item.key === '/admin/feedbacks' }"
                 >
-                  <component :is="item.icon" />
-                  <template v-if="item.key === '/admin/feedbacks'">
-                    <span class="admin-menu-feedback-label">{{ item.label }}</span>
+                  <template #icon><component :is="item.icon" /></template>
+                  <span v-if="item.key === '/admin/feedbacks'" class="admin-menu-feedback-label">
+                    <span>{{ item.label }}</span>
                     <a-badge
                       v-if="hasAdminUnresolvedFeedback"
-                      class="admin-menu-feedback-badge"
                       :count="adminUnresolvedFeedbackCount"
                       :number-style="{ backgroundColor: '#ff4d4f', color: '#fff' }"
                     />
-                  </template>
-                  <span v-else style="margin-left: 8px">{{ item.label }}</span>
+                  </span>
+                  <template v-else>{{ item.label }}</template>
                 </a-menu-item>
               </a-sub-menu>
+              <template v-if="adminMenuSystemItems.length">
+                <a-menu-divider />
+                <a-sub-menu :key="ADMIN_SYSTEM_MENU_KEY" popup-class-name="warm-dropdown">
+                  <template #icon><SettingOutlined /></template>
+                  <template #title>系统设置</template>
+                  <a-menu-item v-for="item in adminMenuSystemItems" :key="item.key">
+                    <template #icon><component :is="item.icon" /></template>
+                    {{ item.label }}
+                  </a-menu-item>
+                </a-sub-menu>
+              </template>
             </a-menu>
           </template>
         </a-dropdown>
@@ -1822,8 +2036,8 @@ watch(purchaseDialogOpen, (open) => {
         </div>
 
         <div v-if="auth.isLoggedIn && isAdmin" class="mobile-drawer-section">
-          <div class="mobile-drawer-section-title mobile-admin-section-title">
-            <SettingOutlined />
+          <div class="mobile-drawer-section-title">
+            <span>管理后台</span>
             <a-badge
               v-if="hasAdminUnresolvedFeedback"
               :count="adminUnresolvedFeedbackCount"
@@ -1833,32 +2047,83 @@ watch(purchaseDialogOpen, (open) => {
           <a-menu
             mode="inline"
             :selected-keys="adminSelectedKeys"
+            :open-keys="adminMenuOpenKeys"
             class="mobile-drawer-menu"
+            @openChange="handleAdminMenuOpenChange"
             @click="handleAdminMenu"
           >
-            <a-sub-menu v-for="group in adminMenuGroups" :key="group.key">
-              <template #title>
-                <component :is="group.icon" />
-                <span>{{ group.label }}</span>
-              </template>
-              <a-menu-item
-                v-for="item in group.items"
-                :key="item.key"
-                :class="{ 'admin-feedback-dropdown-item': item.key === '/admin/feedbacks' }"
-              >
-                <component :is="item.icon" />
-                <template v-if="item.key === '/admin/feedbacks'">
-                  <span class="admin-menu-feedback-label">{{ item.label }}</span>
+            <a-sub-menu :key="ADMIN_TEMPLATE_MENU_KEY">
+              <template #icon><PictureOutlined /></template>
+              <template #title>模版管理</template>
+              <a-menu-item v-for="item in adminMenuTemplateItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                {{ item.label }}
+              </a-menu-item>
+            </a-sub-menu>
+            <a-sub-menu :key="ADMIN_USER_DATA_MENU_KEY">
+              <template #icon><TeamOutlined /></template>
+              <template #title>用户数据</template>
+              <a-menu-item v-for="item in adminMenuUserDataItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                {{ item.label }}
+              </a-menu-item>
+            </a-sub-menu>
+            <a-sub-menu :key="ADMIN_ANALYTICS_MENU_KEY">
+              <template #icon><BarChartOutlined /></template>
+              <template #title>数据统计</template>
+              <a-menu-item v-for="item in adminMenuAnalyticsItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                {{ item.label }}
+              </a-menu-item>
+              <a-menu-divider />
+              <a-menu-item v-for="item in adminMenuPromoDataItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                {{ item.label }}
+              </a-menu-item>
+            </a-sub-menu>
+            <template v-if="adminMenuConfigItems.length">
+              <a-sub-menu :key="ADMIN_THIRD_PARTY_MENU_KEY">
+                <template #icon><KeyOutlined /></template>
+                <template #title>第三方管理</template>
+                <a-menu-item v-for="item in adminMenuConfigItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+              </a-sub-menu>
+            </template>
+            <a-menu-divider />
+            <a-menu-item v-for="item in adminMenuBusinessItems" :key="item.key">
+              <template #icon><component :is="item.icon" /></template>
+              {{ item.label }}
+            </a-menu-item>
+            <a-menu-divider />
+            <a-sub-menu :key="ADMIN_NOTICE_MENU_KEY">
+              <template #icon><BellOutlined /></template>
+              <template #title>通知中心</template>
+              <a-menu-item v-for="item in adminMenuNoticeItems" :key="item.key">
+                <template #icon><component :is="item.icon" /></template>
+                <span v-if="item.key === '/admin/feedbacks'" class="admin-menu-feedback-label">
+                  <span>{{ item.label }}</span>
                   <a-badge
                     v-if="hasAdminUnresolvedFeedback"
-                    class="admin-menu-feedback-badge"
                     :count="adminUnresolvedFeedbackCount"
                     :number-style="{ backgroundColor: '#ff4d4f', color: '#fff' }"
                   />
-                </template>
-                <span v-else>{{ item.label }}</span>
+                </span>
+                <template v-else>{{ item.label }}</template>
               </a-menu-item>
             </a-sub-menu>
+            <template v-if="adminMenuSystemItems.length">
+              <a-menu-divider />
+              <a-sub-menu :key="ADMIN_SYSTEM_MENU_KEY">
+                <template #icon><SettingOutlined /></template>
+                <template #title>系统设置</template>
+                <a-menu-item v-for="item in adminMenuSystemItems" :key="item.key">
+                  <template #icon><component :is="item.icon" /></template>
+                  {{ item.label }}
+                </a-menu-item>
+              </a-sub-menu>
+            </template>
           </a-menu>
         </div>
 
@@ -2902,21 +3167,65 @@ watch(purchaseDialogOpen, (open) => {
   border-inline-end: none !important;
   background: transparent !important;
 
-  :deep(.ant-menu-item) {
+  :deep(.ant-menu-item),
+  :deep(.ant-menu-submenu-title) {
     display: flex;
     align-items: center;
     height: 48px;
     line-height: 48px;
     margin: 4px 0 !important;
+    padding-inline: 16px !important;
     border-radius: 16px;
     font-weight: 700;
     color: var(--theme-nav-text);
+    gap: 8px;
+  }
+
+  :deep(.ant-menu-item .ant-menu-item-icon),
+  :deep(.ant-menu-submenu-title > .ant-menu-item-icon) {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    min-width: 16px;
+    height: 16px;
+    margin: 0 !important;
+    font-size: 16px !important;
+    line-height: 1;
+    flex: none;
+  }
+
+  :deep(.ant-menu-item .ant-menu-item-icon .anticon),
+  :deep(.ant-menu-submenu-title > .ant-menu-item-icon .anticon) {
+    width: 16px !important;
+    height: 16px !important;
+    min-width: 16px;
+    margin: 0 !important;
+    font-size: 16px !important;
+    line-height: 1;
+  }
+
+  :deep(.ant-menu-submenu-title .ant-menu-title-content) {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+
+  :deep(.ant-menu-sub.ant-menu-inline) {
+    background: transparent !important;
+  }
+
+  :deep(.ant-menu-submenu .ant-menu-item) {
+    padding-left: 40px !important;
   }
 
   :deep(.ant-menu-title-content) {
     display: inline-flex;
     align-items: center;
     min-width: 0;
+    gap: 8px;
   }
 
   :deep(.ant-menu-item-selected) {
@@ -3005,12 +3314,12 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .warm-dropdown .ant-dropdo
 }
 
 .admin-menu-feedback-label {
-  margin-left: 8px;
-  width: auto;
+  margin-left: 0;
+  width: 100%;
   display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  flex: 0 1 auto;
+  justify-content: space-between;
+  gap: 10px;
   min-width: 0;
   flex-wrap: nowrap;
   white-space: nowrap;
@@ -4064,20 +4373,95 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .warm-dropdown .ant-dropdo
   color: var(--theme-title) !important;
 }
 
-.warm-dropdown .ant-dropdown-menu-item {
-  display: flex;
-  align-items: center;
+.warm-dropdown .ant-dropdown-menu-item,
+.warm-dropdown .ant-dropdown-menu-submenu-title {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px;
   min-height: 50px;
-  padding: 10px 16px;
+  margin: 0 !important;
+  padding: 10px 16px !important;
   border-radius: 14px;
   color: var(--theme-title);
   font-weight: 700;
-  gap: 8px;
+  line-height: 1.2;
   transition:
     background var(--motion-duration-fast) var(--motion-ease-soft),
     color var(--motion-duration-fast) var(--motion-ease-soft),
     box-shadow var(--motion-duration-fast) var(--motion-ease-soft),
     transform var(--motion-duration-fast) var(--motion-ease-soft);
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu.ant-dropdown-menu-submenu-vertical {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-title {
+  position: relative;
+  width: 100%;
+  padding-inline-end: 32px !important;
+}
+
+.warm-dropdown .ant-dropdown-menu-item .ant-dropdown-menu-item-icon,
+.warm-dropdown .ant-dropdown-menu-submenu-title > .ant-dropdown-menu-item-icon {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  min-width: 16px !important;
+  height: 16px;
+  margin: 0 !important;
+  font-size: 16px !important;
+  line-height: 1;
+  flex: none;
+}
+
+.warm-dropdown .ant-dropdown-menu-item .ant-dropdown-menu-title-content,
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-title-content {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.2;
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-expand-icon,
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-arrow,
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-menu-submenu-arrow {
+  position: absolute !important;
+  top: 50%;
+  inset-inline-end: 16px !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  margin: 0 !important;
+  color: currentColor;
+  font-size: 12px !important;
+  line-height: 1;
+  transform: translateY(-50%);
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-arrow .anticon,
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-expand-icon .anticon {
+  width: 12px !important;
+  height: 12px !important;
+  font-size: 12px !important;
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-title:hover {
+  background: linear-gradient(180deg, var(--theme-panel-bg-soft), var(--theme-panel-bg-strong));
+  color: var(--theme-accent-text-hover) !important;
+  box-shadow: 0 10px 22px var(--theme-card-shadow);
+  transform: translateY(-1px);
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-selected > .ant-dropdown-menu-submenu-title {
+  color: var(--theme-accent-text) !important;
 }
 
 .warm-dropdown .ant-dropdown-menu-item:hover {
@@ -4107,9 +4491,16 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .warm-dropdown .ant-dropdo
   color: var(--theme-accent-contrast) !important;
 }
 
-.warm-dropdown .ant-dropdown-menu-item .anticon {
-  font-size: 16px;
+.warm-dropdown .ant-dropdown-menu-item .anticon,
+.warm-dropdown .ant-dropdown-menu-submenu-title .anticon {
+  font-size: 16px !important;
+  line-height: 1;
   color: currentColor;
+}
+
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-arrow .anticon,
+.warm-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-submenu-expand-icon .anticon {
+  font-size: 12px !important;
 }
 
 .warm-dropdown .ant-dropdown-menu-item.admin-feedback-dropdown-item,
@@ -4131,23 +4522,11 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .warm-dropdown .ant-dropdo
 }
 
 .warm-dropdown .ant-dropdown-menu-item.admin-feedback-dropdown-item .admin-menu-feedback-label {
-  margin-left: 8px;
+  margin-left: 0;
 }
 
-.admin-cascade-submenu .ant-dropdown-menu-item.admin-feedback-dropdown-item,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item.admin-feedback-dropdown-item,
 .mobile-drawer-menu .ant-menu-item.admin-feedback-dropdown-item {
   position: relative;
-  padding-right: 58px !important;
-}
-
-.admin-cascade-submenu .ant-dropdown-menu-item.admin-feedback-dropdown-item .admin-menu-feedback-badge,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item.admin-feedback-dropdown-item .admin-menu-feedback-badge,
-.mobile-drawer-menu .ant-menu-item.admin-feedback-dropdown-item .admin-menu-feedback-badge {
-  position: absolute;
-  right: 16px;
-  top: 50%;
-  transform: translateY(-50%);
 }
 
 .warm-dropdown .ant-dropdown-menu-item.user-feedback-dropdown-item,
@@ -4181,142 +4560,6 @@ html:is([data-theme="dark"], [data-theme="midnight"]) .warm-dropdown .ant-dropdo
 .warm-dropdown .ant-dropdown-menu-item-divider {
   margin: 8px 2px;
   background: var(--theme-border);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu {
-  min-width: 218px;
-  padding: 10px;
-  border-radius: 18px;
-  border: 1px solid rgba(238, 210, 165, 0.86);
-  background: rgba(255, 252, 244, 0.98);
-  box-shadow:
-    0 24px 48px rgba(128, 87, 31, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.76);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-title {
-  min-height: 48px;
-  margin: 0 0 4px;
-  padding: 0 16px !important;
-  border-radius: 12px;
-  color: #4f351e !important;
-  font-size: 16px;
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  transition:
-    background var(--motion-duration-fast) var(--motion-ease-soft),
-    color var(--motion-duration-fast) var(--motion-ease-soft),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-soft);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-title:hover,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-active > .ant-dropdown-menu-submenu-title {
-  background: linear-gradient(180deg, rgba(255, 246, 229, 0.96), rgba(255, 240, 211, 0.86)) !important;
-  color: #4f351e !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-title .anticon {
-  margin-right: 10px;
-  font-size: 17px;
-  color: currentColor;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-title .ant-dropdown-menu-title-content {
-  flex: 1 1 auto;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-expand-icon,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-arrow {
-  color: #4f351e !important;
-  font-size: 14px;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup,
-.admin-cascade-submenu {
-  padding-left: 6px;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu,
-.admin-cascade-submenu .ant-dropdown-menu {
-  min-width: 218px;
-  padding: 10px;
-  border-radius: 18px;
-  border: 1px solid rgba(238, 210, 165, 0.88);
-  background: rgba(255, 252, 244, 0.98);
-  box-shadow:
-    0 24px 50px rgba(128, 87, 31, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.78);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item,
-.admin-cascade-submenu .ant-dropdown-menu-item {
-  min-height: 48px;
-  margin: 0 0 4px;
-  padding: 0 16px !important;
-  border-radius: 10px;
-  color: #4f351e !important;
-  font-size: 16px;
-  font-weight: 500;
-  box-shadow: none;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item:last-child,
-.admin-cascade-submenu .ant-dropdown-menu-item:last-child {
-  margin-bottom: 0;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item .anticon,
-.admin-cascade-submenu .ant-dropdown-menu-item .anticon {
-  margin-right: 10px;
-  font-size: 17px;
-  color: currentColor;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item:hover,
-.admin-cascade-submenu .ant-dropdown-menu-item:hover {
-  transform: none;
-  background: rgba(255, 244, 222, 0.9) !important;
-  color: #4f351e !important;
-  box-shadow: none;
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item-selected,
-.admin-cascade-submenu .ant-dropdown-menu-item-selected {
-  background: linear-gradient(180deg, #ffb326, #ffa51d) !important;
-  color: #4f351e !important;
-  box-shadow: 0 10px 20px rgba(255, 171, 37, 0.2);
-}
-
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item-selected span,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item-selected a,
-.admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item-selected .ant-dropdown-menu-title-content,
-.admin-cascade-submenu .ant-dropdown-menu-item-selected span,
-.admin-cascade-submenu .ant-dropdown-menu-item-selected a,
-.admin-cascade-submenu .ant-dropdown-menu-item-selected .ant-dropdown-menu-title-content {
-  color: #4f351e !important;
-}
-
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-submenu .ant-dropdown-menu {
-  border-color: rgba(255, 204, 128, 0.22);
-  background: rgba(39, 31, 24, 0.98);
-}
-
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-title,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-submenu .ant-dropdown-menu-item {
-  color: #f6dfba !important;
-}
-
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-title:hover,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-active > .ant-dropdown-menu-submenu-title,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-dropdown .ant-dropdown-menu-submenu-popup .ant-dropdown-menu-item:hover,
-html:is([data-theme="dark"], [data-theme="midnight"]) .admin-cascade-submenu .ant-dropdown-menu-item:hover {
-  background: rgba(255, 188, 70, 0.14) !important;
-  color: #ffe0a3 !important;
 }
 
 @media (min-width: 961px) {
