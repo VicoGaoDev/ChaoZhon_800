@@ -104,6 +104,7 @@ def _validate_resolution_credit_costs_json(value: str, field_name: str) -> str:
 class ExternalApiConfigBase(BaseModel):
     name: str
     description: str = ""
+    price: str = ""
     group_name: str = "默认"
     request_url: str
     request_format: RequestFormatType = "json"
@@ -141,6 +142,14 @@ class ExternalApiConfigBase(BaseModel):
     @classmethod
     def validate_description(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("price")
+    @classmethod
+    def validate_price(cls, value: str) -> str:
+        cleaned = " ".join((value or "").split())
+        if len(cleaned) > 64:
+            raise ValueError("价格不能超过 64 个字")
+        return cleaned
 
     @field_validator("group_name")
     @classmethod
@@ -197,6 +206,7 @@ class ExternalApiConfigOut(BaseModel):
     id: int
     name: str
     description: str
+    price: str = ""
     group_name: str
     request_url: str
     request_format: RequestFormatType

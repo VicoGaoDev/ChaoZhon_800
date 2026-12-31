@@ -273,6 +273,8 @@ def _ensure_schema_compat():
                 conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN supports_smart_cutout BOOLEAN DEFAULT 0"))
             if "is_active_smart_cutout" not in external_api_columns:
                 conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN is_active_smart_cutout BOOLEAN DEFAULT 0"))
+            if "price" not in external_api_columns:
+                conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
             conn.execute(
                 text(
                     """
@@ -1412,6 +1414,8 @@ def _ensure_external_api_config_required_columns():
     with engine.begin() as conn:
         if "request_format" not in external_api_columns:
             conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN request_format VARCHAR(20) DEFAULT 'json'"))
+        if "price" not in external_api_columns:
+            conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
         conn.execute(
             text(
                 """
@@ -2037,6 +2041,10 @@ def _ensure_chat_schema():
         ChatExternalApiConfig.__table__.create(bind=engine)
         inspector = inspect(engine)
         table_names = set(inspector.get_table_names())
+    chat_config_columns = {col["name"] for col in inspector.get_columns("chat_external_api_configs")}
+    if "price" not in chat_config_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE chat_external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
     if "chat_external_api_scene_bindings" not in table_names:
         from app.models.chat_external_api_scene_binding import ChatExternalApiSceneBinding
 
@@ -2138,11 +2146,15 @@ def _ensure_chat_schema():
 
 def _ensure_video_external_api_config_schema():
     inspector = inspect(engine)
-    if "video_external_api_configs" in inspector.get_table_names():
-        return
-    from app.models.video_external_api_config import VideoExternalApiConfig
+    if "video_external_api_configs" not in inspector.get_table_names():
+        from app.models.video_external_api_config import VideoExternalApiConfig
 
-    VideoExternalApiConfig.__table__.create(bind=engine)
+        VideoExternalApiConfig.__table__.create(bind=engine)
+        return
+    video_columns = {col["name"] for col in inspector.get_columns("video_external_api_configs")}
+    if "price" not in video_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE video_external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
 
 
 def _ensure_video_scene_binding_schema():

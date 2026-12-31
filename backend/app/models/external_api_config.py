@@ -9,6 +9,7 @@ class ExternalApiConfig(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(100), nullable=False, unique=True)
     description = Column(String(255), nullable=False, default="")
+    price = Column(String(64), nullable=False, default="")
     group_name = Column(String(100), nullable=False, default="默认")
     model_key = Column(String(50), nullable=False, default="")
     model_label = Column(String(100), nullable=False, default="")

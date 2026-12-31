@@ -1088,6 +1088,7 @@ export interface ExternalApiConfig {
   id: number;
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: ExternalApiRequestFormat;
@@ -1103,6 +1104,7 @@ export interface ExternalApiConfig {
 export interface ExternalApiConfigPayload {
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: ExternalApiRequestFormat;
@@ -1526,6 +1528,7 @@ export interface VideoExternalApiConfig {
   id: number;
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: ExternalApiRequestFormat;
@@ -1559,6 +1562,7 @@ export interface VideoExternalApiConfig {
 export interface VideoExternalApiConfigPayload {
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: ExternalApiRequestFormat;
@@ -1795,6 +1799,7 @@ export interface ChatExternalApiConfig {
   id: number;
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: "json";
@@ -1813,6 +1818,7 @@ export interface ChatExternalApiConfig {
 export interface ChatExternalApiConfigPayload {
   name: string;
   description: string;
+  price: string;
   group_name: string;
   request_url: string;
   request_format: "json";

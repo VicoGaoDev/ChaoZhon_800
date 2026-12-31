@@ -9,6 +9,7 @@ import {
   PlusOutlined,
   SwapOutlined,
 } from "@ant-design/icons-vue";
+import BindingApiOption from "@/components/admin/BindingApiOption.vue";
 import {
   createExternalApiConfig,
   createExternalApiSceneBinding,
@@ -109,6 +110,8 @@ const copyEditingKey = ref("");
 const copyForm = reactive({
   display_name: "",
   subtitle: "",
+  credit_cost: 4,
+  estimated_seconds: DEFAULT_GENERATION_ESTIMATE_SECONDS,
 });
 const editingId = ref<number | null>(null);
 const sceneEditingKey = ref("");
@@ -117,7 +120,10 @@ const isSceneCopyMode = ref(false);
 const configGroupFilter = ref("all");
 const configRequestFormatFilter = ref<"all" | ExternalApiRequestFormat>("all");
 const configNameFilter = ref("");
+const configSortMode = ref<"name" | "price">("name");
 const expandedConfigGroups = ref<string[]>([]);
+const highlightedConfigId = ref<number | null>(null);
+let highlightedConfigTimer = 0;
 const bindingGroupFilter = ref("all");
 const bindingSceneTypeFilter = ref<"all" | ExternalApiSceneType>("all");
 const bindingNameFilter = ref("");
@@ -135,20 +141,19 @@ const SCENE_TYPE_ORDER: ExternalApiSceneType[] = [
 
 const bindingColumns = [
   { title: "场景", key: "scene", width: 196, ellipsis: true },
-  { title: "主接口", key: "bind", width: 400, ellipsis: true },
+  { title: "主接口", key: "bind", width: 300, ellipsis: true },
   { title: "互换", key: "swap", width: 44 },
-  { title: "备用接口", key: "backup", width: 400, ellipsis: true },
+  { title: "备用接口", key: "backup", width: 300, ellipsis: true },
   { title: "互换", key: "swapFallback", width: 44 },
-  { title: "兜底接口", key: "fallback", width: 400, ellipsis: true },
-  { title: "积分", key: "credit", width: 128 },
-  { title: "平均耗时", key: "estimate", width: 140 },
-  { title: "排序", key: "sort", width: 72 },
+  { title: "兜底接口", key: "fallback", width: 300, ellipsis: true },
+  { title: "排序", key: "sort", width: 52 },
   { title: "", key: "action", width: 56 },
 ];
 
 const form = reactive<ExternalApiConfigPayload>({
   name: "",
   description: "",
+  price: "",
   group_name: "默认",
   request_url: "",
   request_format: "json",
@@ -238,10 +243,18 @@ const groupedConfigs = computed(() => {
       group,
       items: [...items].sort((a, b) => {
         if (a.status !== b.status) return a.status === "enabled" ? -1 : 1;
+        if (configSortMode.value === "price") {
+          const priceDiff = configPriceValue(a.price) - configPriceValue(b.price);
+          if (priceDiff !== 0) return priceDiff;
+        }
         return a.name.localeCompare(b.name, "zh-CN");
       }),
     }));
 });
+function configPriceValue(price: string) {
+  const match = (price || "").match(/\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : Number.POSITIVE_INFINITY;
+}
 const allConfigGroupsExpanded = computed(() => (
   groupedConfigs.value.length > 0
   && groupedConfigs.value.every((block) => expandedConfigGroups.value.includes(block.group))
@@ -261,6 +274,48 @@ function toggleAllConfigGroups() {
   expandedConfigGroups.value = allConfigGroupsExpanded.value
     ? []
     : groupedConfigs.value.map((block) => block.group);
+}
+
+function locateApiConfig(configId: number) {
+  const config = configs.value.find((item) => item.id === configId);
+  if (!config) {
+    message.warning("找不到该接口");
+    return;
+  }
+  const group = config.group_name || "未分组";
+  if (configGroupFilter.value !== "all" && config.group_name !== configGroupFilter.value) {
+    configGroupFilter.value = "all";
+  }
+  if (configRequestFormatFilter.value !== "all" && config.request_format !== configRequestFormatFilter.value) {
+    configRequestFormatFilter.value = "all";
+  }
+  if (!matchesNameFilter(configNameFilter.value, config.name, config.description)) {
+    configNameFilter.value = "";
+  }
+  if (!isConfigGroupExpanded(group)) {
+    expandedConfigGroups.value = [...expandedConfigGroups.value, group];
+  }
+  highlightedConfigId.value = null;
+  (document.activeElement as HTMLElement | null)?.blur();
+  window.clearTimeout(highlightedConfigTimer);
+  bindingSelectEpoch.value += 1;
+  void nextTick(() => {
+    window.setTimeout(() => {
+      const target = document.querySelector(`[data-config-id="${configId}"]`);
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const visible = rect.top >= 80 && rect.bottom <= window.innerHeight - 40;
+      if (!visible) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      window.setTimeout(() => {
+        highlightedConfigId.value = configId;
+        highlightedConfigTimer = window.setTimeout(() => {
+          if (highlightedConfigId.value === configId) highlightedConfigId.value = null;
+        }, 2400);
+      }, visible ? 0 : 420);
+    }, 280);
+  });
 }
 
 const configUsageMap = computed(() => {
@@ -304,9 +359,15 @@ const filteredSceneBindings = computed(() => sceneBindings.value.filter((item) =
   )) return false;
   return true;
 }));
-const groupedSceneBindings = computed(() => {
+function compareSceneBindings(a: ExternalApiSceneBinding, b: ExternalApiSceneBinding) {
+  const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+  if (sortDiff !== 0) return sortDiff;
+  return a.scene_label.localeCompare(b.scene_label, "zh-CN");
+}
+
+function groupSceneBindings(items: ExternalApiSceneBinding[], disabled: boolean) {
   const map = new Map<ExternalApiSceneType, ExternalApiSceneBinding[]>();
-  for (const item of filteredSceneBindings.value) {
+  for (const item of items) {
     const list = map.get(item.scene_type) ?? [];
     list.push(item);
     map.set(item.scene_type, list);
@@ -314,20 +375,30 @@ const groupedSceneBindings = computed(() => {
   const knownTypes = SCENE_TYPE_ORDER.filter((sceneType) => map.has(sceneType));
   const extraTypes = Array.from(map.keys()).filter((sceneType) => !SCENE_TYPE_ORDER.includes(sceneType));
   return [...knownTypes, ...extraTypes].map((sceneType) => ({
-    sceneType,
-    items: [...(map.get(sceneType) || [])].sort((a, b) => {
-      const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
-      if (sortDiff !== 0) return sortDiff;
-      return a.scene_label.localeCompare(b.scene_label, "zh-CN");
-    }),
+    key: disabled ? `disabled:${sceneType}` : sceneType,
+    title: disabled ? `已停用 · ${sceneTypeLabel(sceneType)}` : sceneTypeLabel(sceneType),
+    items: [...(map.get(sceneType) || [])].sort(compareSceneBindings),
   }));
+}
+
+const groupedSceneBindings = computed(() => {
+  const enabledItems = filteredSceneBindings.value.filter((item) => item.status === "enabled");
+  const disabledItems = filteredSceneBindings.value.filter((item) => item.status !== "enabled");
+  return [
+    ...groupSceneBindings(enabledItems, false),
+    ...groupSceneBindings(disabledItems, true),
+  ];
 });
+function bindingOptionLabel(item: ExternalApiConfig) {
+  const price = item.price?.trim();
+  return price ? `${item.name} · ${price}` : item.name;
+}
 const bindingOptionGroups = computed(() => {
   const map = new Map<string, Array<{ label: string; value: number }>>();
   for (const item of configs.value.filter((config) => config.status === "enabled")) {
     const group = item.group_name || "未分组";
     const list = map.get(group) ?? [];
-    list.push({ label: item.name, value: item.id });
+    list.push({ label: bindingOptionLabel(item), value: item.id });
     map.set(group, list);
   }
   return Array.from(map.entries())
@@ -337,6 +408,19 @@ const bindingOptionGroups = computed(() => {
       options: options.sort((a, b) => a.label.localeCompare(b.label, "zh-CN")),
     }));
 });
+const configPriceById = computed(() => {
+  const map = new Map<number, string>();
+  for (const item of configs.value) {
+    const price = item.price?.trim();
+    if (price) map.set(item.id, price);
+  }
+  return map;
+});
+
+function bindingPriceText(configId: number | null | undefined) {
+  if (!configId) return "";
+  return configPriceById.value.get(configId) || "";
+}
 function sceneTypeLabel(sceneType: ExternalApiSceneBinding["scene_type"]) {
   if (sceneType === "generate") return "文生图";
   if (sceneType === "image_edit") return "图编辑";
@@ -422,6 +506,7 @@ function resetForm() {
   configImportJson.value = "";
   form.name = "";
   form.description = "";
+  form.price = "";
   form.group_name = "默认";
   form.request_url = "";
   form.request_format = "json";
@@ -438,6 +523,7 @@ function fillForm(item: ExternalApiConfig) {
   configImportJson.value = "";
   form.name = item.name;
   form.description = item.description || "";
+  form.price = item.price || "";
   form.group_name = item.group_name || "默认";
   form.request_url = item.request_url;
   form.request_format = item.request_format || "json";
@@ -677,6 +763,7 @@ async function load() {
 
 onMounted(load);
 onUnmounted(() => {
+  window.clearTimeout(highlightedConfigTimer);
   stopApiPointerDrag();
   activeSwapGhosts.forEach((ghost) => ghost.remove());
   activeSwapGhosts.clear();
@@ -741,6 +828,8 @@ function openEditCopy(record: ExternalApiSceneBinding) {
   copyEditingKey.value = record.scene_key;
   copyForm.display_name = record.display_name || "";
   copyForm.subtitle = record.subtitle || "";
+  copyForm.credit_cost = Number(record.credit_cost || 0);
+  copyForm.estimated_seconds = Number(record.estimated_seconds || DEFAULT_GENERATION_ESTIMATE_SECONDS);
   copyModalOpen.value = true;
 }
 
@@ -750,6 +839,8 @@ async function handleSaveCopy() {
   await handleBindingChange(record.scene_key, buildBindingPayload(record, {
     display_name: copyForm.display_name,
     subtitle: copyForm.subtitle,
+    credit_cost: Number(copyForm.credit_cost || 0),
+    estimated_seconds: Number(copyForm.estimated_seconds || DEFAULT_GENERATION_ESTIMATE_SECONDS),
   }));
   copyModalOpen.value = false;
 }
@@ -764,6 +855,7 @@ function openCopy(item: ExternalApiConfig) {
   isCopyMode.value = true;
   form.name = buildCopiedName(item.name);
   form.description = item.description || "";
+  form.price = item.price || "";
   form.group_name = item.group_name || "默认";
   form.request_url = item.request_url;
   form.request_format = item.request_format || "json";
@@ -779,6 +871,7 @@ function buildConfigTemplateData(item: ExternalApiConfig): ExternalApiConfigPayl
   return {
     name: item.name,
     description: item.description || "",
+    price: item.price || "",
     group_name: item.group_name || "默认",
     request_url: item.request_url,
     request_format: item.request_format || "json",
@@ -844,6 +937,7 @@ function handleCopySceneJson(record: ExternalApiSceneBinding) {
 function applyImportedConfigData(data: Record<string, unknown>) {
   form.name = normalizeStringValue(data.name, form.name);
   form.description = normalizeStringValue(data.description, form.description);
+  form.price = normalizeStringValue(data.price, form.price);
   form.group_name = normalizeStringValue(data.group_name, form.group_name || "默认");
   form.request_url = normalizeStringValue(data.request_url, form.request_url);
   form.request_format = data.request_format === "multipart" ? "multipart" : "json";
@@ -950,6 +1044,7 @@ function buildPayload(): ExternalApiConfigPayload {
   return {
     name: form.name.trim(),
     description: form.description.trim(),
+    price: form.price.trim(),
     group_name: form.group_name.trim() || "默认",
     request_url: form.request_url.trim(),
     request_format: form.request_format,
@@ -1580,6 +1675,10 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
               placeholder="按名称筛选"
               style="width: 180px"
             />
+            <a-select v-model:value="configSortMode" class="warm-select" style="width: 120px">
+              <a-select-option value="name">按名称</a-select-option>
+              <a-select-option value="price">按价格</a-select-option>
+            </a-select>
             <a-select
               v-model:value="configGroupFilter"
               class="warm-select"
@@ -1632,10 +1731,12 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                   v-for="item in block.items"
                   :key="item.id"
                   class="api-config-tile"
+                  :data-config-id="item.id"
                   :class="{
                     'is-used': configUsageCount(item.id) > 0,
                     'is-unused': configUsageCount(item.id) === 0,
                     'is-disabled': item.status !== 'enabled',
+                    'is-located': highlightedConfigId === item.id,
                   }"
                   @click="openEdit(item)"
                 >
@@ -1660,6 +1761,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                     </a-dropdown>
                   </div>
                   <div class="api-config-tile-tags">
+                    <a-tag v-if="item.price?.trim()" class="api-tag api-tag-price" :title="item.price">{{ item.price }}</a-tag>
                     <a-tag class="api-tag" :class="item.status === 'enabled' ? 'api-tag-enabled' : 'api-tag-disabled'">
                       {{ item.status === "enabled" ? "启用" : "停用" }}
                     </a-tag>
@@ -1753,16 +1855,16 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
           class="warm-alert"
           type="info"
           show-icon
-          message="按场景类型分组。拖动整块接口可与另外两个位置互换，其余位置保持不动。主接口分组只过滤列表，不会限制可选接口。显示文案请用行内菜单编辑。"
+          message="按场景类型分组，停用场景按类型分开放在最下方。拖动整块接口可与另外两个位置互换，其余位置保持不动。主接口分组只过滤列表，不会限制可选接口。显示文案请用行内菜单编辑。"
           style="margin-bottom: 16px"
         />
 
         <a-spin :spinning="loading">
           <a-empty v-if="!groupedSceneBindings.length" description="没有匹配的场景" />
           <div v-else class="scene-binding-groups">
-            <section v-for="block in groupedSceneBindings" :key="block.sceneType" class="scene-binding-group">
+            <section v-for="block in groupedSceneBindings" :key="block.key" class="scene-binding-group">
               <div class="api-config-group-title">
-                <span>{{ sceneTypeLabel(block.sceneType) }}</span>
+                <span>{{ block.title }}</span>
                 <span class="api-config-group-count">{{ block.items.length }} 个场景</span>
               </div>
               <a-table
@@ -1771,19 +1873,17 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                 :data-source="block.items"
                 :pagination="false"
                 table-layout="fixed"
-                :scroll="{ x: 1880 }"
+                :scroll="{ x: 1292 }"
                 :row-class-name="sceneRowClassName"
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'scene'">
-                    <div class="scene-title">{{ record.scene_label }}</div>
-                    <div v-if="record.display_name" class="scene-desc">展示名：{{ record.display_name }}</div>
-                    <div v-else-if="record.scene_description" class="scene-desc">{{ record.scene_description }}</div>
+                    <div class="scene-title">{{ record.display_name || record.scene_label }}</div>
+                    <div v-if="record.subtitle || record.scene_description" class="scene-desc">{{ record.subtitle || record.scene_description }}</div>
                     <a-space size="small" style="margin-top: 6px">
                       <a-tag v-if="record.is_builtin" class="api-tag api-tag-muted">内置</a-tag>
-                      <a-tag class="api-tag" :class="record.status === 'enabled' ? 'api-tag-enabled' : 'api-tag-disabled'">
-                        {{ record.status === "enabled" ? "启用" : "停用" }}
-                      </a-tag>
+                      <a-tag v-if="record.status !== 'enabled'" class="api-tag api-tag-disabled">停用</a-tag>
+                      <a-tag v-else class="api-tag api-tag-enabled" style="visibility: hidden" aria-hidden="true">启用</a-tag>
                       <a-tag v-if="isSceneUnbound(record)" class="api-tag api-tag-form">未绑定</a-tag>
                     </a-space>
                   </template>
@@ -1795,6 +1895,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       :class="{ 'is-dragging': isApiSlotDragging(record, 'primary'), 'is-drag-over': isApiSlotDragOver(record, 'primary'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'primary') }"
                       @pointerdown="handleApiPointerDown(record, 'primary', $event)"
                     >
+                    <div class="binding-api-price" :title="bindingPriceText(record.api_config_id)">{{ bindingPriceText(record.api_config_id) }}</div>
                     <a-select
                       :key="`${record.scene_key}:primary:${bindingSelectEpoch}`"
                       :value="record.api_config_id ?? undefined"
@@ -1815,7 +1916,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                           :value="option.value"
                           :label="option.label"
                         >
-                          {{ option.label }}
+                          <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                         </a-select-option>
                       </a-select-opt-group>
                     </a-select>
@@ -1843,6 +1944,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       :class="{ 'is-dragging': isApiSlotDragging(record, 'backup'), 'is-drag-over': isApiSlotDragOver(record, 'backup'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'backup') }"
                       @pointerdown="handleApiPointerDown(record, 'backup', $event)"
                     >
+                    <div class="binding-api-price" :title="bindingPriceText(record.backup_api_config_id)">{{ bindingPriceText(record.backup_api_config_id) }}</div>
                     <a-select
                       :key="`${record.scene_key}:backup:${bindingSelectEpoch}`"
                       :value="toBackupApiSelectValue(record.backup_api_config_id)"
@@ -1866,7 +1968,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                           :value="option.value"
                           :label="option.label"
                         >
-                          {{ option.label }}
+                          <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                         </a-select-option>
                       </a-select-opt-group>
                     </a-select>
@@ -1894,6 +1996,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       :class="{ 'is-dragging': isApiSlotDragging(record, 'fallback'), 'is-drag-over': isApiSlotDragOver(record, 'fallback'), 'is-swap-hidden': isApiSlotSwapHidden(record, 'fallback') }"
                       @pointerdown="handleApiPointerDown(record, 'fallback', $event)"
                     >
+                    <div class="binding-api-price" :title="bindingPriceText(record.fallback_api_config_id)">{{ bindingPriceText(record.fallback_api_config_id) }}</div>
                     <a-select
                       :key="`${record.scene_key}:fallback:${bindingSelectEpoch}`"
                       :value="toBackupApiSelectValue(record.fallback_api_config_id)"
@@ -1917,37 +2020,10 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                           :value="option.value"
                           :label="option.label"
                         >
-                          {{ option.label }}
+                          <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                         </a-select-option>
                       </a-select-opt-group>
                     </a-select>
-                    </div>
-                  </template>
-                  <template v-else-if="column.key === 'credit'">
-                    <div class="binding-credit-cell">
-                      <a-input-number
-                        :value="record.credit_cost"
-                        class="warm-input-number"
-                        :min="0"
-                        :precision="0"
-                        :disabled="bindingSavingKey === record.scene_key"
-                        @change="(value: number | null) => handleBindingChange(record.scene_key, buildBindingPayload(record, { credit_cost: Number(value ?? 0) }))"
-                      />
-                      <span class="credit-unit">积分</span>
-                    </div>
-                  </template>
-                  <template v-else-if="column.key === 'estimate'">
-                    <div class="binding-credit-cell">
-                      <a-input-number
-                        :value="record.estimated_seconds || DEFAULT_GENERATION_ESTIMATE_SECONDS"
-                        class="warm-input-number"
-                        :min="MIN_GENERATION_ESTIMATE_SECONDS"
-                        :max="MAX_GENERATION_ESTIMATE_SECONDS"
-                        :precision="0"
-                        :disabled="bindingSavingKey === record.scene_key"
-                        @change="(value: number | null) => handleBindingChange(record.scene_key, buildBindingPayload(record, { estimated_seconds: Number(value ?? DEFAULT_GENERATION_ESTIMATE_SECONDS) }))"
-                      />
-                      <span class="credit-unit">秒</span>
                     </div>
                   </template>
                   <template v-else-if="column.key === 'sort'">
@@ -1960,7 +2036,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                       </button>
                       <template #overlay>
                         <a-menu>
-                          <a-menu-item key="copy-text" @click="openEditCopy(record)">编辑文案</a-menu-item>
+                          <a-menu-item key="copy-text" @click="openEditCopy(record)">编辑展示设置</a-menu-item>
                           <a-menu-item v-if="canCopyScene(record)" key="copy-scene" @click="openCopyScene(record)">复制新增</a-menu-item>
                           <a-menu-item v-if="canCopyScene(record)" key="copy-json" @click="handleCopySceneJson(record)">复制 JSON</a-menu-item>
                           <template v-if="!record.is_builtin">
@@ -2212,7 +2288,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                 :value="option.value"
                 :label="option.label"
               >
-                {{ option.label }}
+                <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
               </a-select-option>
             </a-select-opt-group>
           </a-select>
@@ -2239,7 +2315,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                 :value="option.value"
                 :label="option.label"
               >
-                {{ option.label }}
+                <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
               </a-select-option>
             </a-select-opt-group>
           </a-select>
@@ -2266,7 +2342,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
                 :value="option.value"
                 :label="option.label"
               >
-                {{ option.label }}
+                <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
               </a-select-option>
             </a-select-opt-group>
           </a-select>
@@ -2577,7 +2653,7 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
 
     <a-modal
       v-model:open="copyModalOpen"
-      title="编辑展示文案"
+      title="编辑展示设置"
       :mask-closable="false"
       :width="480"
     >
@@ -2588,6 +2664,34 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
         <a-form-item label="副标题">
           <a-input v-model:value="copyForm.subtitle" class="warm-input" placeholder="为空则使用场景描述" />
         </a-form-item>
+        <a-row :gutter="16">
+          <a-col :span="12">
+            <a-form-item label="消耗积分">
+              <a-input-number
+                v-model:value="copyForm.credit_cost"
+                class="warm-input-number"
+                :min="0"
+                :precision="0"
+                style="width: 100%"
+              />
+            </a-form-item>
+          </a-col>
+          <a-col :span="12">
+            <a-form-item label="平均生成时间（秒）">
+              <a-input-number
+                v-model:value="copyForm.estimated_seconds"
+                class="warm-input-number"
+                :min="MIN_GENERATION_ESTIMATE_SECONDS"
+                :max="MAX_GENERATION_ESTIMATE_SECONDS"
+                :precision="0"
+                style="width: 100%"
+              />
+            </a-form-item>
+          </a-col>
+        </a-row>
+        <div class="scene-desc" style="margin: -8px 0 18px">
+          平均生成时间只影响生图卡片进度条的推进速度。
+        </div>
       </a-form>
       <template #footer>
         <a-space>
@@ -2613,14 +2717,19 @@ function handleDeleteScene(record: ExternalApiSceneBinding) {
     >
       <a-form layout="vertical">
         <a-row :gutter="16">
-          <a-col :span="12">
+          <a-col :span="10">
             <a-form-item label="配置名称" required>
               <a-input v-model:value="form.name" class="warm-input" placeholder="例如：800AI 主接口" />
             </a-form-item>
           </a-col>
-          <a-col :span="12">
+          <a-col :span="8">
             <a-form-item label="接口分组">
               <a-input v-model:value="form.group_name" class="warm-input" placeholder="例如：800AI 系列 / 反推接口" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="6">
+            <a-form-item label="价格">
+              <a-input v-model:value="form.price" class="warm-input" :maxlength="64" placeholder="例如 0.04元/张" />
             </a-form-item>
           </a-col>
         </a-row>
@@ -2820,6 +2929,18 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   opacity: 0.88;
 }
 
+.api-config-tile.is-located {
+  position: relative;
+  z-index: 2;
+  animation: api-config-tile-bounce 0.48s ease-in-out 5;
+}
+
+@keyframes api-config-tile-bounce {
+  0%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-8px); }
+  75% { transform: translateY(8px); }
+}
+
 .api-config-tile-top {
   display: flex;
   align-items: flex-start;
@@ -2866,6 +2987,15 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   padding-inline: 6px;
   line-height: 18px;
   font-size: 11px;
+}
+
+.api-config-tile-tags .api-tag-price {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #9a3412;
+  background: #fff7ed;
+  border-color: #fdba74;
 }
 
 .api-config-tile-meta {
@@ -3073,9 +3203,9 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 .scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(4)),
 .scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(6)),
 .scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(6)) {
-  width: 400px;
-  min-width: 400px;
-  max-width: 400px;
+  width: 300px;
+  min-width: 300px;
+  max-width: 300px;
 }
 
 .scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(3)),
@@ -3091,13 +3221,38 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   white-space: nowrap;
 }
 
+.scene-binding-group :deep(.ant-table-thead > tr > th:nth-child(7)),
+.scene-binding-group :deep(.ant-table-tbody > tr > td:nth-child(7)) {
+  width: 52px;
+  min-width: 52px;
+  max-width: 52px;
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: center;
+}
+
 .binding-api-cell {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   border-radius: 10px;
   cursor: grab;
+}
+
+.binding-api-price {
+  min-height: 16px;
+  overflow: hidden;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .binding-api-cell :deep(.ant-select-selector),
@@ -3123,8 +3278,7 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 }
 
 .binding-api-cell :deep(.ant-select) {
-  flex: 1;
-  width: auto;
+  width: 100%;
   min-width: 0;
 }
 
@@ -3261,5 +3415,14 @@ body.binding-slot-dragging * {
 .api-more-dropdown .ant-dropdown-menu-item-divider {
   margin: 4px 8px;
   background: var(--theme-border, #ead9c0);
+}
+
+.binding-api-select-dropdown .ant-select-item-option {
+  position: relative;
+}
+
+.binding-api-select-dropdown .ant-select-item-option-content {
+  display: block;
+  width: 100%;
 }
 </style>

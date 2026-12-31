@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from "vue";
+import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
 import { message, Modal } from "ant-design-vue";
 import { DeleteOutlined, DownOutlined, MoreOutlined, PlusOutlined, SwapOutlined } from "@ant-design/icons-vue";
+import BindingApiOption from "@/components/admin/BindingApiOption.vue";
 import { getPreviewImageSrc } from "@/api/images";
 import { isImageUploadTooLarge, MAX_IMAGE_UPLOAD_SIZE_TEXT, uploadReferenceImage } from "@/api/upload";
 import {
@@ -127,7 +128,11 @@ const isCopyMode = ref(false);
 const isSceneCopyMode = ref(false);
 const configGroupFilter = ref("all");
 const configNameFilter = ref("");
+const configSortMode = ref<"name" | "price">("name");
 const expandedConfigGroups = ref<string[]>([]);
+const highlightedConfigId = ref<number | null>(null);
+const bindingSelectEpoch = ref(0);
+let highlightedConfigTimer = 0;
 const bindingGroupFilter = ref("all");
 const bindingNameFilter = ref("");
 const configImportJson = ref("");
@@ -136,6 +141,7 @@ const sceneImportJson = ref("");
 const form = reactive<ChatExternalApiConfigPayload>({
   name: "",
   description: "",
+  price: "",
   group_name: "默认",
   request_url: "",
   request_format: "json",
@@ -233,10 +239,18 @@ const groupedConfigs = computed(() => {
       group,
       items: [...items].sort((a, b) => {
         if (a.status !== b.status) return a.status === "enabled" ? -1 : 1;
+        if (configSortMode.value === "price") {
+          const priceDiff = configPriceValue(a.price) - configPriceValue(b.price);
+          if (priceDiff !== 0) return priceDiff;
+        }
         return a.name.localeCompare(b.name, "zh-CN");
       }),
     }));
 });
+function configPriceValue(price: string) {
+  const match = (price || "").match(/\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : Number.POSITIVE_INFINITY;
+}
 const allConfigGroupsExpanded = computed(() => (
   groupedConfigs.value.length > 0
   && groupedConfigs.value.every((block) => expandedConfigGroups.value.includes(block.group))
@@ -256,6 +270,45 @@ function toggleAllConfigGroups() {
   expandedConfigGroups.value = allConfigGroupsExpanded.value
     ? []
     : groupedConfigs.value.map((block) => block.group);
+}
+
+function locateApiConfig(configId: number) {
+  const config = configs.value.find((item) => item.id === configId);
+  if (!config) {
+    message.warning("找不到该接口");
+    return;
+  }
+  const group = config.group_name || "未分组";
+  if (configGroupFilter.value !== "all" && config.group_name !== configGroupFilter.value) {
+    configGroupFilter.value = "all";
+  }
+  if (!matchesNameFilter(configNameFilter.value, config.name, config.description)) {
+    configNameFilter.value = "";
+  }
+  if (!isConfigGroupExpanded(group)) {
+    expandedConfigGroups.value = [...expandedConfigGroups.value, group];
+  }
+  highlightedConfigId.value = null;
+  (document.activeElement as HTMLElement | null)?.blur();
+  window.clearTimeout(highlightedConfigTimer);
+  bindingSelectEpoch.value += 1;
+  void nextTick(() => {
+    window.setTimeout(() => {
+      const target = document.querySelector(`[data-config-id="${configId}"]`);
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const visible = rect.top >= 80 && rect.bottom <= window.innerHeight - 40;
+      if (!visible) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      window.setTimeout(() => {
+        highlightedConfigId.value = configId;
+        highlightedConfigTimer = window.setTimeout(() => {
+          if (highlightedConfigId.value === configId) highlightedConfigId.value = null;
+        }, 2400);
+      }, visible ? 0 : 420);
+    }, 280);
+  });
 }
 
 const configUsageMap = computed(() => {
@@ -282,20 +335,30 @@ const configUsageMap = computed(() => {
   }
   return map;
 });
+function compareSceneBindings(a: ChatExternalApiSceneBinding, b: ChatExternalApiSceneBinding) {
+  const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+  if (sortDiff !== 0) return sortDiff;
+  return a.scene_label.localeCompare(b.scene_label, "zh-CN");
+}
+
 const groupedSceneBindings = computed(() => {
-  const items = [...filteredSceneBindings.value].sort((a, b) => {
-    const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
-    if (sortDiff !== 0) return sortDiff;
-    return a.scene_label.localeCompare(b.scene_label, "zh-CN");
-  });
-  return items.length ? [{ sceneType: "chat", items }] : [];
+  const enabledItems = filteredSceneBindings.value.filter((item) => item.status === "enabled").sort(compareSceneBindings);
+  const disabledItems = filteredSceneBindings.value.filter((item) => item.status !== "enabled").sort(compareSceneBindings);
+  const groups: Array<{ key: string; title: string; items: ChatExternalApiSceneBinding[] }> = [];
+  if (enabledItems.length) groups.push({ key: "chat", title: "对话场景", items: enabledItems });
+  if (disabledItems.length) groups.push({ key: "disabled:chat", title: "已停用 · 对话场景", items: disabledItems });
+  return groups;
 });
+function bindingOptionLabel(item: ChatExternalApiConfig) {
+  const price = item.price?.trim();
+  return price ? `${item.name} · ${price}` : item.name;
+}
 const bindingOptionGroups = computed(() => {
   const map = new Map<string, Array<{ label: string; value: number }>>();
   for (const item of configs.value.filter((config) => config.status === "enabled")) {
     const group = item.group_name || "未分组";
     const list = map.get(group) ?? [];
-    list.push({ label: item.name, value: item.id });
+    list.push({ label: bindingOptionLabel(item), value: item.id });
     map.set(group, list);
   }
   return Array.from(map.entries())
@@ -305,6 +368,19 @@ const bindingOptionGroups = computed(() => {
       options: options.sort((a, b) => a.label.localeCompare(b.label, "zh-CN")),
     }));
 });
+const configPriceById = computed(() => {
+  const map = new Map<number, string>();
+  for (const item of configs.value) {
+    const price = item.price?.trim();
+    if (price) map.set(item.id, price);
+  }
+  return map;
+});
+
+function bindingPriceText(configId: number | null | undefined) {
+  if (!configId) return "";
+  return configPriceById.value.get(configId) || "";
+}
 
 function configCardName(item: ChatExternalApiConfig) {
   const name = (item.name || "").trim() || "未命名接口";
@@ -427,6 +503,7 @@ function resetForm() {
   configImportJson.value = "";
   form.name = "";
   form.description = "";
+  form.price = "";
   form.group_name = "默认";
   form.request_url = "";
   form.request_format = "json";
@@ -447,6 +524,7 @@ function fillForm(record: ChatExternalApiConfig) {
   Object.assign(form, {
     name: record.name,
     description: record.description,
+    price: record.price || "",
     group_name: record.group_name,
     request_url: record.request_url,
     request_format: "json",
@@ -476,6 +554,7 @@ function openCopy(record: ChatExternalApiConfig) {
   isCopyMode.value = true;
   form.name = buildCopiedName(record.name);
   form.description = record.description || "";
+  form.price = record.price || "";
   form.group_name = record.group_name || "默认";
   form.request_url = record.request_url;
   form.headers_json = record.headers_json;
@@ -606,6 +685,7 @@ function buildConfigTemplateData(item: ChatExternalApiConfig): ChatExternalApiCo
   return {
     name: item.name,
     description: item.description || "",
+    price: item.price || "",
     group_name: item.group_name || "默认",
     request_url: item.request_url,
     request_format: "json",
@@ -661,6 +741,7 @@ function handleCopySceneJson(record: ChatExternalApiSceneBinding) {
 function applyImportedConfigData(data: Record<string, unknown>) {
   form.name = normalizeStringValue(data.name, form.name);
   form.description = normalizeStringValue(data.description, form.description);
+  form.price = normalizeStringValue(data.price, form.price);
   form.group_name = normalizeStringValue(data.group_name, form.group_name || "默认");
   form.request_url = normalizeStringValue(data.request_url, form.request_url);
   form.request_format = "json";
@@ -974,6 +1055,9 @@ function handleDeleteScene(record: ChatExternalApiSceneBinding) {
 }
 
 onMounted(loadData);
+onUnmounted(() => {
+  window.clearTimeout(highlightedConfigTimer);
+});
 </script>
 
 <template>
@@ -993,6 +1077,10 @@ onMounted(loadData);
               {{ allConfigGroupsExpanded ? "全部折叠" : "全部展开" }}
             </a-button>
             <a-input v-model:value="configNameFilter" class="warm-input" allow-clear placeholder="按名称筛选" style="width: 180px" />
+            <a-select v-model:value="configSortMode" class="warm-select" style="width: 120px">
+              <a-select-option value="name">按名称</a-select-option>
+              <a-select-option value="price">按价格</a-select-option>
+            </a-select>
             <a-select
               v-model:value="configGroupFilter"
               class="warm-select"
@@ -1033,10 +1121,12 @@ onMounted(loadData);
                   v-for="item in block.items"
                   :key="item.id"
                   class="api-config-tile"
+                  :data-config-id="item.id"
                   :class="{
                     'is-used': configUsageCount(item.id) > 0,
                     'is-unused': configUsageCount(item.id) === 0,
                     'is-disabled': item.status !== 'enabled',
+                    'is-located': highlightedConfigId === item.id,
                   }"
                   @click="openEdit(item)"
                 >
@@ -1061,6 +1151,7 @@ onMounted(loadData);
                     </a-dropdown>
                   </div>
                   <div class="api-config-tile-tags">
+                    <a-tag v-if="item.price?.trim()" class="api-tag api-tag-price" :title="item.price">{{ item.price }}</a-tag>
                     <a-tag class="api-tag" :class="item.status === 'enabled' ? 'api-tag-enabled' : 'api-tag-disabled'">
                       {{ item.status === "enabled" ? "启用" : "停用" }}
                     </a-tag>
@@ -1138,9 +1229,9 @@ onMounted(loadData);
         <a-spin :spinning="loading">
           <a-empty v-if="!groupedSceneBindings.length" description="没有匹配的场景" />
           <div v-else class="scene-binding-groups">
-            <section v-for="block in groupedSceneBindings" :key="block.sceneType" class="scene-binding-group">
+            <section v-for="block in groupedSceneBindings" :key="block.key" class="scene-binding-group">
               <div class="api-config-group-title">
-                <span>对话场景</span>
+                <span>{{ block.title }}</span>
                 <span class="api-config-group-count">{{ block.items.length }} 个场景</span>
               </div>
               <a-table
@@ -1154,20 +1245,20 @@ onMounted(loadData);
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'scene'">
-                    <div class="scene-title">{{ record.scene_label }}</div>
-                    <div v-if="record.display_name" class="scene-desc">展示名：{{ record.display_name }}</div>
-                    <div v-else-if="record.scene_description" class="scene-desc">{{ record.scene_description }}</div>
+                    <div class="scene-title">{{ record.display_name || record.scene_label }}</div>
+                    <div v-if="record.subtitle || record.scene_description" class="scene-desc">{{ record.subtitle || record.scene_description }}</div>
                     <a-space size="small" style="margin-top: 6px">
-                      <a-tag class="api-tag" :class="record.status === 'enabled' ? 'api-tag-enabled' : 'api-tag-disabled'">
-                        {{ record.status === "enabled" ? "启用" : "停用" }}
-                      </a-tag>
+                      <a-tag v-if="record.status !== 'enabled'" class="api-tag api-tag-disabled">停用</a-tag>
+                      <a-tag v-else class="api-tag api-tag-enabled" style="visibility: hidden" aria-hidden="true">启用</a-tag>
                       <a-tag class="api-tag api-tag-group">上下文 {{ record.context_message_limit || 10 }}</a-tag>
                       <a-tag v-if="isSceneUnbound(record)" class="api-tag api-tag-form">未绑定</a-tag>
                     </a-space>
                   </template>
                   <template v-else-if="column.key === 'bind'">
                     <div class="binding-api-cell">
+                      <div class="binding-api-price" :title="bindingPriceText(record.api_config_id)">{{ bindingPriceText(record.api_config_id) }}</div>
                       <a-select
+                        :key="`${record.scene_key}:primary:${bindingSelectEpoch}`"
                         :value="record.api_config_id ?? undefined"
                         class="warm-select"
                         popup-class-name="binding-api-select-dropdown"
@@ -1185,7 +1276,7 @@ onMounted(loadData);
                             :value="option.value"
                             :label="option.label"
                           >
-                            {{ option.label }}
+                            <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                           </a-select-option>
                         </a-select-opt-group>
                       </a-select>
@@ -1207,7 +1298,9 @@ onMounted(loadData);
                   </template>
                   <template v-else-if="column.key === 'backup'">
                     <div class="binding-api-cell">
+                      <div class="binding-api-price" :title="bindingPriceText(record.backup_api_config_id)">{{ bindingPriceText(record.backup_api_config_id) }}</div>
                       <a-select
+                        :key="`${record.scene_key}:backup:${bindingSelectEpoch}`"
                         :value="toBackupApiSelectValue(record.backup_api_config_id)"
                         class="warm-select"
                         popup-class-name="binding-api-select-dropdown"
@@ -1226,7 +1319,7 @@ onMounted(loadData);
                             :value="option.value"
                             :label="option.label"
                           >
-                            {{ option.label }}
+                            <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                           </a-select-option>
                         </a-select-opt-group>
                       </a-select>
@@ -1325,14 +1418,19 @@ onMounted(loadData);
           </div>
         </a-form-item>
         <a-row :gutter="16">
-          <a-col :span="12">
+          <a-col :span="10">
             <a-form-item label="配置名称" required>
               <a-input v-model:value="form.name" class="warm-input" placeholder="例如：OpenAI 兼容主接口" />
             </a-form-item>
           </a-col>
-          <a-col :span="12">
+          <a-col :span="8">
             <a-form-item label="接口分组">
               <a-input v-model:value="form.group_name" class="warm-input" placeholder="例如：OpenAI / DeepSeek / 自建" />
+            </a-form-item>
+          </a-col>
+          <a-col :span="6">
+            <a-form-item label="价格">
+              <a-input v-model:value="form.price" class="warm-input" :maxlength="64" placeholder="例如 0.04元/张" />
             </a-form-item>
           </a-col>
         </a-row>
@@ -1459,7 +1557,7 @@ onMounted(loadData);
                     :value="option.value"
                     :label="option.label"
                   >
-                    {{ option.label }}
+                    <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                   </a-select-option>
                 </a-select-opt-group>
               </a-select>
@@ -1487,7 +1585,7 @@ onMounted(loadData);
                     :value="option.value"
                     :label="option.label"
                   >
-                    {{ option.label }}
+                    <BindingApiOption :label="option.label" @locate="locateApiConfig(option.value)" />
                   </a-select-option>
                 </a-select-opt-group>
               </a-select>
@@ -1867,6 +1965,18 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   color: #7a7a7a;
 }
 
+.api-config-tile.is-located {
+  position: relative;
+  z-index: 2;
+  animation: api-config-tile-bounce 0.48s ease-in-out 5;
+}
+
+@keyframes api-config-tile-bounce {
+  0%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-8px); }
+  75% { transform: translateY(8px); }
+}
+
 .api-config-tile-top {
   display: flex;
   align-items: flex-start;
@@ -1913,6 +2023,15 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
   padding-inline: 6px;
   line-height: 18px;
   font-size: 11px;
+}
+
+.api-config-tile-tags .api-tag-price {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #9a3412;
+  background: #fff7ed;
+  border-color: #fdba74;
 }
 
 .api-config-tile-meta {
@@ -2100,7 +2219,23 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 }
 
 .binding-api-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   width: 100%;
+  min-width: 0;
+}
+
+.binding-api-price {
+  min-height: 16px;
+  overflow: hidden;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .binding-api-cell :deep(.ant-select) {
@@ -2270,5 +2405,14 @@ button.api-config-group-title.is-expanded .api-config-group-arrow {
 .api-more-dropdown .ant-dropdown-menu-item-divider {
   margin: 4px 8px;
   background: var(--theme-border, #ead9c0);
+}
+
+.binding-api-select-dropdown .ant-select-item-option {
+  position: relative;
+}
+
+.binding-api-select-dropdown .ant-select-item-option-content {
+  display: block;
+  width: 100%;
 }
 </style>

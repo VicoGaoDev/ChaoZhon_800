@@ -238,6 +238,8 @@ def _ensure_schema_compat():
                 conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN supports_smart_cutout BOOLEAN DEFAULT 0"))
             if "is_active_smart_cutout" not in external_api_columns:
                 conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN is_active_smart_cutout BOOLEAN DEFAULT 0"))
+            if "price" not in external_api_columns:
+                conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
             conn.execute(
                 text(
                     """
@@ -943,6 +945,8 @@ def _ensure_external_api_config_required_columns():
     with engine.begin() as conn:
         if "request_format" not in external_api_columns:
             conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN request_format VARCHAR(20) DEFAULT 'json'"))
+        if "price" not in external_api_columns:
+            conn.execute(text("ALTER TABLE external_api_configs ADD COLUMN price VARCHAR(64) NOT NULL DEFAULT ''"))
         conn.execute(
             text(
                 """

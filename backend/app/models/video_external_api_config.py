@@ -9,6 +9,7 @@ class VideoExternalApiConfig(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(100), nullable=False, unique=True)
     description = Column(String(255), nullable=False, default="")
+    price = Column(String(64), nullable=False, default="")
     group_name = Column(String(100), nullable=False, default="默认")
     request_url = Column(String(500), nullable=False, default="")
     request_format = Column(String(20), nullable=False, default="json")
